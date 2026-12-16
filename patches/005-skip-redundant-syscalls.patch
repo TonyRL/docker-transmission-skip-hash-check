@@ -1,0 +1,11 @@
+--- libtransmission/torrent.cc
++++ libtransmission/torrent.cc
+@@ -997,7 +997,7 @@
+ 
+     // if we don't have a local .torrent or .magnet file already,
+     // assume the torrent is new
+-    bool const is_new_torrent = !tr_sys_path_exists(file_path);
++    bool const is_new_torrent = ctor.torrent_filename() != file_path && !tr_sys_path_exists(file_path);
+ 
+     // The copy lands in the config dir, so leave it to the session that holds the dir.
+     // is_new_torrent still stands. It describes the torrent, not what this session may write.
