@@ -1,0 +1,67 @@
+--- libtransmission/peer-mgr-wishlist.cc
++++ libtransmission/peer-mgr-wishlist.cc
+@@ -364,6 +364,12 @@
+ 
+     void candidate_list_upkeep()
+     {
++        if (mediator_.client_is_done())
++        {
++            CandidateVec{}.swap(candidates_);
++            return;
++        }
++
+         auto n_old_c = std::size(candidates_);
+         auto const n_pieces = mediator_.piece_count();
+         candidates_.reserve(n_pieces);
+--- libtransmission/peer-mgr-wishlist.h
++++ libtransmission/peer-mgr-wishlist.h
+@@ -33,6 +33,7 @@
+         [[nodiscard]] virtual bool client_has_block(tr_block_index_t block) const = 0;
+         [[nodiscard]] virtual bool client_has_piece(tr_piece_index_t piece) const = 0;
+         [[nodiscard]] virtual bool client_wants_piece(tr_piece_index_t piece) const = 0;
++        [[nodiscard]] virtual bool client_is_done() const = 0;
+         [[nodiscard]] virtual bool is_sequential_download() const = 0;
+         [[nodiscard]] virtual tr_piece_index_t sequential_download_from_piece() const = 0;
+         [[nodiscard]] virtual size_t count_piece_replication(tr_piece_index_t piece) const = 0;
+--- libtransmission/peer-mgr.cc
++++ libtransmission/peer-mgr.cc
+@@ -382,6 +382,7 @@
+         [[nodiscard]] bool client_has_block(tr_block_index_t block) const override;
+         [[nodiscard]] bool client_has_piece(tr_piece_index_t piece) const override;
+         [[nodiscard]] bool client_wants_piece(tr_piece_index_t piece) const override;
++        [[nodiscard]] bool client_is_done() const override;
+         [[nodiscard]] bool is_sequential_download() const override;
+         [[nodiscard]] tr_piece_index_t sequential_download_from_piece() const override;
+         [[nodiscard]] size_t count_piece_replication(tr_piece_index_t piece) const override;
+@@ -1018,6 +1019,11 @@
+     return tor_.piece_is_wanted(piece);
+ }
+ 
++bool tr_swarm::WishlistMediator::client_is_done() const
++{
++    return tor_.left_until_done() == 0U;
++}
++
+ bool tr_swarm::WishlistMediator::is_sequential_download() const
+ {
+     return tor_.is_sequential_download();
+--- libtransmission/torrent-metainfo.cc
++++ libtransmission/torrent-metainfo.cc
+@@ -516,12 +516,14 @@
+         char const* const end = &context.raw().back() + 1;
+         auto const info_dict_benc = std::string_view{ begin, size_t(end - begin) };
+         auto const hash = tr_sha1::digest(info_dict_benc);
+-        auto const hash2 = tr_sha256::digest(info_dict_benc);
+ 
+         tm_.info_hash_ = hash;
+         tm_.info_hash_str_ = tr_sha1_to_string(tm_.info_hash_);
+-        tm_.info_hash2_ = hash2;
+-        tm_.info_hash2_str_ = tr_sha256_to_string(tm_.info_hash2_);
++        if (tm_.has_v2_metadata())
++        {
++            tm_.info_hash2_ = tr_sha256::digest(info_dict_benc);
++            tm_.info_hash2_str_ = tr_sha256_to_string(tm_.info_hash2_);
++        }
+         tm_.info_dict_size_ = std::size(info_dict_benc);
+         return true;
+     }

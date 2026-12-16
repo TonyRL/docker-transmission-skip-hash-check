@@ -37,6 +37,7 @@ RUN \
 # patch -N -p0 < ../patches/001-skip-hash-checking.patch && \
  patch -N -p0 < ../patches/003-random-announce.patch && \
  patch -N -p0 < ../patches/004-skip-stat-on-load.patch && \
+ patch -N -p0 < ../patches/005-skip-needless-work-on-load.patch && \
  echo "**** compile checks ****" && \
  cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_GTK=OFF -DENABLE_QT=OFF -DENABLE_TESTS=OFF -DENABLE_NLS=OFF -DINSTALL_DOC=OFF && \
  echo "**** compile start ****" && \
