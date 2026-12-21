@@ -40,6 +40,7 @@ RUN \
  patch -N -p0 < ../patches/005-skip-redundant-syscalls.patch && \
  patch -N -p0 < ../patches/006-faster-encrypted-handshake.patch && \
  patch -N -p0 < ../patches/007-skip-needless-work.patch && \
+ patch -N -p0 < ../patches/008-threaded-disk-io.patch && \
  echo "**** compile checks ****" && \
  cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_GTK=OFF -DENABLE_QT=OFF -DENABLE_TESTS=OFF -DENABLE_NLS=OFF -DINSTALL_DOC=OFF && \
  echo "**** compile start ****" && \

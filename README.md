@@ -18,6 +18,7 @@ A Ubuntu based container images for [Transmission](https://www.transmissionbt.co
 * Skip redundant syscalls (backport [retransmission/retransmission#648](https://github.com/retransmission/retransmission/pull/648)) (`v4` only)
 * Faster encrypted peer handshakes (backport [retransmission/retransmission#681](https://github.com/retransmission/retransmission/pull/681)) (`v4` only)
 * Skip needless work when loading torrents (backport [retransmission/retransmission#964](https://github.com/retransmission/retransmission/pull/964)) (`v4` only)
+* Threaded disk IO (backport [retransmission/retransmission#200](https://github.com/retransmission/retransmission/issues/200)) (`v4` only)
 * OpenSSL 3 legacy provider support (`v2.94`, `v3` only)
 * Respect NAT-PMP private/public port and lifetime (backport [transmission/transmission#1602](https://github.com/transmission/transmission/pull/1602) and [transmission/transmission#2482](https://github.com/transmission/transmission/pull/2482)) (`v2.94`, `v3` only)
 * Fetch metadata of stopped magnets (backport [transmission/transmission#1080](https://github.com/transmission/transmission/pull/1080)) (`v2.94`, `v3` only)
