@@ -1,0 +1,271 @@
+diff --git libtransmission/bitfield.cc libtransmission/bitfield.cc
+index a114c5c..0a83424 100644
+--- libtransmission/bitfield.cc
++++ libtransmission/bitfield.cc
+@@ -6,6 +6,8 @@
+ #include <algorithm> // std::copy, std::fill_n, std::min, std::max
+ #include <cstddef>
+ #include <cstdint>
++#include <cstring> // std::memcpy
++#include <span>
+ #include <vector> // std::vector
+ 
+ #include "libtransmission/bitfield.h"
+@@ -69,6 +71,23 @@ void setAllTrue(uint8_t* array, size_t bit_count)
+     return ret;
+ }
+ 
++[[nodiscard]] bool all_bits_set(std::span<uint8_t const> bytes) noexcept
++{
++    // A word at a time: a span can be a whole file's blocks.
++    using Word = uint64_t;
++    for (; std::size(bytes) >= sizeof(Word); bytes = bytes.subspan(sizeof(Word)))
++    {
++        auto word = Word{};
++        std::memcpy(&word, std::data(bytes), sizeof(word));
++        if (word != ~Word{})
++        {
++            return false;
++        }
++    }
++
++    return std::ranges::all_of(bytes, [](uint8_t const byte) { return byte == 0xFFU; });
++}
++
+ } // namespace
+ 
+ // ---
+@@ -169,6 +188,49 @@ size_t tr_bitfield::count(size_t begin, size_t end) const
+     return count_flags(begin, end);
+ }
+ 
++bool tr_bitfield::has_all(size_t const begin, size_t const end) const noexcept
++{
++    if (begin >= end)
++    {
++        return true;
++    }
++
++    if (bit_count_ != 0 && end > bit_count_)
++    {
++        return false;
++    }
++
++    if (has_all())
++    {
++        return true;
++    }
++
++    if (has_none())
++    {
++        return false;
++    }
++
++    // bits past the end of flags_ are unset
++    auto const first_byte = begin >> 3U;
++    auto const last_byte = (end - 1U) >> 3U;
++    if (last_byte >= std::size(flags_))
++    {
++        return false;
++    }
++
++    // bit 0 is the high bit of byte 0
++    auto const first_mask = static_cast<uint8_t>(0xFFU >> (begin & 7U));
++    auto const last_mask = static_cast<uint8_t>(0xFFU << ((~end + 1U) & 7U));
++    if (first_byte == last_byte)
++    {
++        auto const mask = static_cast<uint8_t>(first_mask & last_mask);
++        return (flags_[first_byte] & mask) == mask;
++    }
++
++    return (flags_[first_byte] & first_mask) == first_mask && (flags_[last_byte] & last_mask) == last_mask &&
++        all_bits_set(std::span{ flags_ }.subspan(first_byte + 1U, last_byte - first_byte - 1U));
++}
++
+ // ---
+ 
+ bool tr_bitfield::is_valid() const
+diff --git libtransmission/bitfield.h libtransmission/bitfield.h
+index bdb7e7d..cc7a3a9 100644
+--- libtransmission/bitfield.h
++++ libtransmission/bitfield.h
+@@ -85,6 +85,10 @@ public:
+ 
+     [[nodiscard]] size_t count(size_t begin, size_t end) const;
+ 
++    // True if every bit in [begin, end) is set, which an empty or inverted
++    // span's are. Unlike `count(begin, end)`, it stops at the first unset bit.
++    [[nodiscard]] bool has_all(size_t begin, size_t end) const noexcept;
++
+     [[nodiscard]] constexpr size_t size() const noexcept
+     {
+         return bit_count_;
+diff --git libtransmission/completion.h libtransmission/completion.h
+index c1e3bca..3edbc8c 100644
+--- libtransmission/completion.h
++++ libtransmission/completion.h
+@@ -54,9 +54,9 @@ struct tr_completion
+         return blocks_.test(block);
+     }
+ 
+-    [[nodiscard]] bool has_blocks(tr_block_span_t span) const
++    [[nodiscard]] bool has_blocks(tr_block_span_t const span) const noexcept
+     {
+-        return blocks_.count(span.begin, span.end) == span.end - span.begin;
++        return blocks_.has_all(span.begin, span.end);
+     }
+ 
+     [[nodiscard]] constexpr bool has_none() const noexcept
+diff --git libtransmission/peer-mgr-wishlist.cc libtransmission/peer-mgr-wishlist.cc
+index d0ad77a..7579f8d 100644
+--- libtransmission/peer-mgr-wishlist.cc
++++ libtransmission/peer-mgr-wishlist.cc
+@@ -6,6 +6,7 @@
+ #include <algorithm> // std::adjacent_find, std::sort
+ #include <cstddef>
+ #include <functional>
++#include <ranges>
+ #include <utility>
+ #include <vector>
+ 
+@@ -71,6 +72,7 @@ class Wishlist::Impl
+             }
+         }
+ 
++        // Orders candidates from least wanted to most wanted.
+         [[nodiscard]] int compare(Candidate const& that) const noexcept; // <=>
+ 
+         [[nodiscard]] auto operator<(Candidate const& that) const // less than
+@@ -103,6 +105,8 @@ class Wishlist::Impl
+         tr_piece_index_t salt;
+     };
+ 
++    // Kept sorted, least wanted first. A piece completes from among the most
++    // wanted, so erasing it moves only the few candidates after it.
+     using CandidateVec = std::vector<Candidate>;
+ 
+ public:
+@@ -307,20 +311,22 @@ private:
+ 
+     // ---
+ 
++    // Searches from the back, where the pieces being downloaded are.
++    template<typename Pred>
++    [[nodiscard]] TR_CONSTEXPR20 CandidateVec::iterator rfind_if(Pred const& pred)
++    {
++        auto const iter = std::find_if(std::rbegin(candidates_), std::rend(candidates_), pred);
++        return iter == std::rend(candidates_) ? std::end(candidates_) : std::prev(iter.base());
++    }
++
+     [[nodiscard]] TR_CONSTEXPR20 CandidateVec::iterator find_by_piece(tr_piece_index_t const piece)
+     {
+-        return std::find_if(
+-            std::begin(candidates_),
+-            std::end(candidates_),
+-            [piece](auto const& c) { return c.piece == piece; });
++        return rfind_if([piece](auto const& c) { return c.piece == piece; });
+     }
+ 
+     [[nodiscard]] TR_CONSTEXPR20 CandidateVec::iterator find_by_block(tr_block_index_t const block)
+     {
+-        return std::find_if(
+-            std::begin(candidates_),
+-            std::end(candidates_),
+-            [block](auto const& c) { return c.block_belongs(block); });
++        return rfind_if([block](auto const& c) { return c.block_belongs(block); });
+     }
+ 
+     tr_piece_index_t get_salt(tr_piece_index_t const piece)
+@@ -589,7 +595,7 @@ std::vector<tr_block_span_t> Wishlist::Impl::next(
+ 
+     auto blocks = small::vector<tr_block_index_t>{};
+     blocks.reserve(n_wanted_blocks);
+-    for (auto const& candidate : candidates_)
++    for (auto const& candidate : candidates_ | std::views::reverse)
+     {
+         auto const n_added = std::size(blocks);
+         TR_ASSERT(n_added <= n_wanted_blocks);
+@@ -620,7 +626,7 @@ std::vector<tr_block_span_t> Wishlist::Impl::next(
+ int Wishlist::Impl::Candidate::compare(Candidate const& that) const noexcept
+ {
+     // prefer pieces closer to completion
+-    if (auto const val = tr_compare_3way(std::size(unrequested), std::size(that.unrequested)); val != 0)
++    if (auto const val = tr_compare_3way(std::size(that.unrequested), std::size(unrequested)); val != 0)
+     {
+         return val;
+     }
+@@ -628,16 +634,16 @@ int Wishlist::Impl::Candidate::compare(Candidate const& that) const noexcept
+     // prefer higher priority
+     if (auto const val = tr_compare_3way(priority, that.priority); val != 0)
+     {
+-        return -val;
++        return val;
+     }
+ 
+     // prefer rarer pieces
+-    if (auto const val = tr_compare_3way(replication, that.replication); val != 0)
++    if (auto const val = tr_compare_3way(that.replication, replication); val != 0)
+     {
+         return val;
+     }
+ 
+-    return tr_compare_3way(salt, that.salt);
++    return tr_compare_3way(that.salt, salt);
+ }
+ 
+ // ---
+diff --git libtransmission/torrent.cc libtransmission/torrent.cc
+index c351ac3..548669a 100644
+--- libtransmission/torrent.cc
++++ libtransmission/torrent.cc
+@@ -2414,6 +2414,11 @@ tr_block_span_t tr_torrent::block_span_for_file(tr_file_index_t const file) cons
+     return { begin_block, end_block };
+ }
+ 
++bool tr_torrent::has_file(tr_file_index_t const file) const noexcept
++{
++    return file_size(file) == 0U || completion_.has_blocks(block_span_for_file(file));
++}
++
+ // ---
+ 
+ void tr_torrent::set_file_priorities(tr_file_index_t const* files, tr_file_index_t file_count, tr_priority_t priority)
+@@ -2620,10 +2625,18 @@ void tr_torrent::on_piece_completed(tr_piece_index_t const piece)
+     // bookkeeping
+     set_needs_completeness_check();
+ 
+-    // if this piece completes any file, invoke the fileCompleted func for it
++    // Call on_file_completed() for each file this piece completes.
++    // This is has_file() without the piece's own blocks, which are all here.
++    // The search for a missing block starts just after the piece: when pieces
++    // complete in order, the next one is missing, and the search ends there.
++    TR_ASSERT(has_piece(piece));
++    auto const piece_blocks = block_span_for_piece(piece);
+     for (auto [file, file_end] = fpm_.file_span_for_piece(piece); file < file_end; ++file)
+     {
+-        if (has_file(file))
++        auto const file_blocks = block_span_for_file(file);
++        auto const after = tr_block_span_t{ .begin = std::max(piece_blocks.end, file_blocks.begin), .end = file_blocks.end };
++        auto const before = tr_block_span_t{ .begin = file_blocks.begin, .end = std::min(piece_blocks.begin, file_blocks.end) };
++        if (file_size(file) == 0U || (completion_.has_blocks(after) && completion_.has_blocks(before)))
+         {
+             on_file_completed(file);
+         }
+diff --git libtransmission/torrent.h libtransmission/torrent.h
+index 90b6818..6153d24 100644
+--- libtransmission/torrent.h
++++ libtransmission/torrent.h
+@@ -324,11 +324,8 @@ struct tr_torrent
+         return completion_.has_none();
+     }
+ 
+-    [[nodiscard]] auto has_file(tr_file_index_t file) const
+-    {
+-        auto const span = byte_span_for_file(file);
+-        return completion_.count_has_bytes_in_span(span) == span.end - span.begin;
+-    }
++    // True if every byte of the file is ours, which an empty file's are.
++    [[nodiscard]] bool has_file(tr_file_index_t file) const noexcept;
+ 
+     [[nodiscard]] auto has_piece(tr_piece_index_t piece) const
+     {

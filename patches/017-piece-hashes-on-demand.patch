@@ -1,0 +1,2511 @@
+diff --git libtransmission/file-piece-map.cc libtransmission/file-piece-map.cc
+index f56ae22..b5fdfb7 100644
+--- libtransmission/file-piece-map.cc
++++ libtransmission/file-piece-map.cc
+@@ -7,6 +7,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <iterator>
++#include <memory>
+ #include <utility> // std::exchange()
+ #include <vector>
+ 
+@@ -20,6 +21,12 @@
+ #include "libtransmission/torrent-metainfo.h"
+ #include "libtransmission/tr-assert.h"
+ 
++std::shared_ptr<tr_file_piece_map const> const& tr_file_piece_map::empty_shared()
++{
++    static auto const empty = std::make_shared<tr_file_piece_map const>();
++    return empty;
++}
++
+ tr_file_piece_map::tr_file_piece_map(tr_torrent_metainfo const& tm)
+ {
+     reset(tm);
+diff --git libtransmission/file-piece-map.h libtransmission/file-piece-map.h
+index 8dff47c..f2b3c72 100644
+--- libtransmission/file-piece-map.h
++++ libtransmission/file-piece-map.h
+@@ -12,6 +12,7 @@
+ #include <algorithm> // for std::binary_search()
+ #include <cstdint> // for uint64_t
+ #include <cstddef> // for size_t
++#include <memory>
+ #include <vector>
+ 
+ #include "libtransmission/transmission.h"
+@@ -42,6 +43,10 @@ public:
+     };
+ 
+     using file_offset_t = offset_t<tr_file_index_t>;
++
++    [[nodiscard]] static std::shared_ptr<tr_file_piece_map const> const& empty_shared();
++
++    tr_file_piece_map() = default;
+     explicit tr_file_piece_map(tr_torrent_metainfo const& tm);
+     tr_file_piece_map(tr_block_info const& block_info, uint64_t const* file_sizes, size_t n_files);
+ 
+diff --git libtransmission/inout.cc libtransmission/inout.cc
+index 3c41975..541e67a 100644
+--- libtransmission/inout.cc
++++ libtransmission/inout.cc
+@@ -56,11 +56,11 @@ template<typename Byte, typename Fn>
+     }
+ 
+     auto error = tr_error{};
+-    auto [file_index, file_offset] = desc.fpm.file_offset(begin);
++    auto [file_index, file_offset] = desc.fpm->file_offset(begin);
+     for (auto done = size_t{}; done < std::size(buf) && !error;)
+     {
+         auto const n_bytes = static_cast<size_t>(
+-            std::min<uint64_t>(std::size(buf) - done, desc.files.file_size(file_index) - file_offset));
++            std::min<uint64_t>(std::size(buf) - done, desc.files->file_size(file_index) - file_offset));
+         fn(file_index, file_offset, buf.subspan(done, n_bytes), error);
+ 
+         done += n_bytes;
+@@ -133,7 +133,7 @@ bool write_entire_buf(tr_sys_file_t const fd, uint64_t file_offset, std::span<ui
+     }
+ 
+     // does the file exist?
+-    auto const file_size = desc.files.file_size(file_index);
++    auto const file_size = desc.files->file_size(file_index);
+     auto const prealloc = writable && desc.files_wanted.test(file_index) ? desc.preallocation :
+                                                                            tr_open_files::Preallocation::None;
+     if (auto const found = desc.find(file_index))
+@@ -153,7 +153,7 @@ bool write_entire_buf(tr_sys_file_t const fd, uint64_t file_offset, std::span<ui
+     else if (writable)
+     {
+         auto const suffix = desc.partial_file_naming ? tr_torrent_files::PartialFileSuffix : ""sv;
+-        auto const filename = tr_pathbuf{ desc.current_dir, '/', desc.files.path(file_index), suffix };
++        auto const filename = tr_pathbuf{ desc.current_dir.sv(), '/', desc.files->path(file_index), suffix };
+         if (auto file = open_files.get(tor_id, file_index, writable, filename, prealloc, file_size, error, sequential); file)
+         {
+             return file;
+@@ -166,7 +166,7 @@ bool write_entire_buf(tr_sys_file_t const fd, uint64_t file_offset, std::span<ui
+         // reaches the user via the torrent's local error, so put the
+         // filename back in
+         error.prefix_message(
+-            fmt::format(fmt::runtime(_("Couldn't get '{path}': ")), fmt::arg("path", desc.files.path(file_index))));
++            fmt::format(fmt::runtime(_("Couldn't get '{path}': ")), fmt::arg("path", desc.files->path(file_index))));
+     }
+     else // the file doesn't exist, and we can't create it
+     {
+@@ -174,7 +174,7 @@ bool write_entire_buf(tr_sys_file_t const fd, uint64_t file_offset, std::span<ui
+             ENOENT,
+             fmt::format(
+                 fmt::runtime(_("Couldn't get '{path}': {error} ({error_code})")),
+-                fmt::arg("path", desc.files.path(file_index)),
++                fmt::arg("path", desc.files->path(file_index)),
+                 fmt::arg("error", tr_strerror(ENOENT)),
+                 fmt::arg("error_code", ENOENT)));
+     }
+@@ -190,8 +190,8 @@ void read_bytes(
+     bool const verify,
+     tr_error& error)
+ {
+-    TR_ASSERT(file_index < desc.files.file_count());
+-    auto const file_size = desc.files.file_size(file_index);
++    TR_ASSERT(file_index < desc.files->file_count());
++    auto const file_size = desc.files->file_size(file_index);
+     TR_ASSERT(file_size == 0U || file_offset < file_size);
+     TR_ASSERT(file_offset + std::size(buf) <= file_size);
+     if (file_size == 0U)
+@@ -221,7 +221,7 @@ void read_bytes(
+         tr_logAddError(
+             fmt::format(
+                 fmt::runtime(_("Couldn't read '{path}': {error} ({error_code})")),
+-                fmt::arg("path", desc.files.path(file_index)),
++                fmt::arg("path", desc.files->path(file_index)),
+                 fmt::arg("error", error.message()),
+                 fmt::arg("error_code", error.code())),
+             desc.name);
+@@ -236,8 +236,8 @@ void write_bytes(
+     std::span<uint8_t const> buf,
+     tr_error& error)
+ {
+-    TR_ASSERT(file_index < desc.files.file_count());
+-    auto const file_size = desc.files.file_size(file_index);
++    TR_ASSERT(file_index < desc.files->file_count());
++    auto const file_size = desc.files->file_size(file_index);
+     TR_ASSERT(file_size == 0U || file_offset < file_size);
+     TR_ASSERT(file_offset + std::size(buf) <= file_size);
+     if (file_size == 0U)
+@@ -259,7 +259,7 @@ void write_bytes(
+         tr_logAddError(
+             fmt::format(
+                 fmt::runtime(_("Couldn't save '{path}': {error} ({error_code})")),
+-                fmt::arg("path", desc.files.path(file_index)),
++                fmt::arg("path", desc.files->path(file_index)),
+                 fmt::arg("error", error.message()),
+                 fmt::arg("error_code", error.code())),
+             desc.name);
+diff --git libtransmission/local-data-internal.h libtransmission/local-data-internal.h
+index 8310d8d..0afdefc 100644
+--- libtransmission/local-data-internal.h
++++ libtransmission/local-data-internal.h
+@@ -68,6 +68,12 @@ public:
+     virtual void close_completed_file(tr_torrent_id_t id, tr_file_index_t file, LocalData::OnCompletedFileClosed on_closed) = 0;
+     virtual void create_empty_files(tr_torrent_id_t id) = 0;
+     virtual void find_files(tr_torrent_id_t id, bool stop_at_first, LocalData::OnFound on_found) = 0;
++    virtual void read_piece_hashes(
++        tr_torrent_id_t id,
++        std::string torrent_file,
++        tr_sha1_digest_t const& info_hash,
++        tr_piece_index_t piece_count,
++        LocalData::OnPieceHashes on_read) = 0;
+ 
+     [[nodiscard]] virtual bool admin_op_pending(tr_torrent_id_t id) const = 0;
+     virtual void begin_shutdown() = 0;
+diff --git libtransmission/local-data-workers.cc libtransmission/local-data-workers.cc
+index 572f1da..055d953 100644
+--- libtransmission/local-data-workers.cc
++++ libtransmission/local-data-workers.cc
+@@ -41,6 +41,7 @@
+ #include "libtransmission/open-files.h"
+ #include "libtransmission/retained-blocks.h"
+ #include "libtransmission/storage-descriptor.h"
++#include "libtransmission/torrent-metainfo.h"
+ #include "libtransmission/tr-assert.h"
+ #include "libtransmission/transmission.h"
+ 
+@@ -128,6 +129,13 @@ struct HashSpanOp {
+     LocalData::OnHashSpan on_hashed;
+ };
+ 
++struct ReadPieceHashesOp {
++    std::string torrent_file;
++    tr_sha1_digest_t info_hash;
++    tr_piece_index_t piece_count;
++    LocalData::OnPieceHashes on_read;
++};
++
+ struct BarrierOp {
+     // Runs exclusively on the session thread. True means it handed
+     // disk work to an admin lane, and the barrier stays up until
+@@ -137,7 +145,7 @@ struct BarrierOp {
+     std::optional<tr_byte_span_t> span;
+ };
+ 
+-using QueuedOp = std::variant<ReadOp, TestOp, WriteOp, HashSpanOp, BarrierOp>;
++using QueuedOp = std::variant<ReadOp, TestOp, WriteOp, HashSpanOp, ReadPieceHashesOp, BarrierOp>;
+ 
+ // Implements rule 3 of LocalData's ordering contract.
+ // Session thread only; needs no lock.
+@@ -417,6 +425,10 @@ private:
+             return test->span;
+         }
+ 
++        if (std::holds_alternative<ReadPieceHashesOp>(op)) {
++            return tr_byte_span_t{};
++        }
++
+         return {};
+     }
+ 
+@@ -496,6 +508,7 @@ public:
+     using OnClose = LocalData::OnClose;
+     using OnCompletedFileClosed = LocalData::OnCompletedFileClosed;
+     using OnFound = LocalData::OnFound;
++    using OnPieceHashes = LocalData::OnPieceHashes;
+     using Marshal = LocalData::Marshal;
+     using DescriptorProvider = LocalData::DescriptorProvider;
+     using Stats = LocalData::Stats;
+@@ -771,6 +784,23 @@ public:
+         gate_.submit(id, BarrierOp{ .body = std::move(body), .span = {} });
+     }
+ 
++    // Runs on the short lane as a data op on the gate, so whole-torrent barriers
++    // such as close_torrent() wait for it before a removal unlinks the .torrent file.
++    void read_piece_hashes(
++        tr_torrent_id_t const id,
++        std::string torrent_file,
++        tr_sha1_digest_t const& info_hash,
++        tr_piece_index_t const piece_count,
++        OnPieceHashes on_read) override
++    {
++        gate_.submit(
++            id,
++            ReadPieceHashesOp{ .torrent_file = std::move(torrent_file),
++                               .info_hash = info_hash,
++                               .piece_count = piece_count,
++                               .on_read = std::move(on_read) });
++    }
++
+     [[nodiscard]] bool admin_op_pending(tr_torrent_id_t const id) const override
+     {
+         return gate_.admin_op_pending(id);
+@@ -810,15 +840,22 @@ public:
+     }
+ 
+     // True once no op is queued, running, or waiting to be delivered.
+-    // A file close holds no gate, so the lanes are checked too.
++    // File closes hold no gate, so the lanes and pending completions are checked too.
+     [[nodiscard]] bool is_quiet() override
+     {
+         if (!gate_.idle()) {
+             return false;
+         }
+ 
+-        auto const lock = std::scoped_lock{ work_mutex_ };
+-        return n_admin_jobs_ == 0U;
++        {
++            auto const lock = std::scoped_lock{ work_mutex_ };
++            if (n_admin_jobs_ != 0U) {
++                return false;
++            }
++        }
++
++        auto const lock = std::scoped_lock{ done_mutex_ };
++        return std::empty(done_);
+     }
+ 
+     [[nodiscard]] Stats stats() const noexcept override
+@@ -1386,6 +1423,8 @@ private:
+             admit_test(id, std::move(*test));
+         } else if (auto* const hash = std::get_if<HashSpanOp>(&op); hash != nullptr) {
+             admit_hash_span(id, std::move(*hash));
++        } else if (auto* const read_hashes = std::get_if<ReadPieceHashesOp>(&op); read_hashes != nullptr) {
++            admit_read_piece_hashes(id, std::move(*read_hashes));
+         } else {
+             admit_write(id, std::get<WriteOp>(std::move(op)));
+         }
+@@ -1431,6 +1470,26 @@ private:
+         }
+     }
+ 
++    void admit_read_piece_hashes(tr_torrent_id_t const id, ReadPieceHashesOp op)
++    {
++        auto const read_slot = gate_.begin_read(id, {});
++        post_admin(short_lane_, [this, id, read_slot, op = std::move(op)] mutable {
++            auto error = tr_error{};
++            auto hashes = tr_torrent_metainfo::read_piece_hashes(op.torrent_file, op.info_hash, op.piece_count, &error);
++
++            post_completion([this,
++                             id,
++                             read_slot,
++                             error = std::move(error),
++                             hashes = std::move(hashes),
++                             on_read = std::move(op.on_read)] mutable {
++                auto hold = gate_.hold(id);
++                hold.end_read(read_slot);
++                std::move(on_read)(id, error, std::move(hashes));
++            });
++        });
++    }
++
+     [[nodiscard]] bool has_staged_ops() const noexcept
+     {
+         return !std::empty(staged_reads_) || !std::empty(staged_writes_);
+@@ -1522,7 +1581,7 @@ private:
+ 
+         gate_.begin_write(id, span);
+ 
+-        auto const file = desc->fpm.file_offset(span.begin).index;
++        auto const file = desc->fpm->file_offset(span.begin).index;
+         auto const flush_scheduled = has_staged_ops();
+         staged_writes_.emplace_back(
+             PendingWrite{
+@@ -1846,8 +1905,8 @@ private:
+ 
+     [[nodiscard]] std::optional<tr_byte_span_t> file_span_of(tr_torrent_id_t const id, tr_file_index_t const file) const
+     {
+-        if (auto const desc = provider_(id); desc && file < desc->files.file_count()) {
+-            return desc->fpm.byte_span_for_file(file);
++        if (auto const desc = provider_(id); desc && file < desc->files->file_count()) {
++            return desc->fpm->byte_span_for_file(file);
+         }
+         return {};
+     }
+diff --git libtransmission/local-data.cc libtransmission/local-data.cc
+index 058494c..292c204 100644
+--- libtransmission/local-data.cc
++++ libtransmission/local-data.cc
+@@ -30,6 +30,7 @@
+ #include "libtransmission/log.h"
+ #include "libtransmission/open-files.h"
+ #include "libtransmission/storage-descriptor.h"
++#include "libtransmission/torrent-metainfo.h"
+ #include "libtransmission/tr-assert.h"
+ #include "libtransmission/tr-strbuf.h"
+ #include "libtransmission/transmission.h"
+@@ -157,7 +158,7 @@ namespace
+     };
+ 
+     auto const paths = desc->search_paths();
+-    auto leftovers = desc->files.move(paths, target.parent, desc->name, &error, needs_copy, on_progress);
++    auto leftovers = desc->files->move(paths, target.parent, desc->name, &error, needs_copy, on_progress);
+     if (!leftovers) {
+         if (!error && (needs_copy == nullptr || !*needs_copy)) {
+             error.set_from_errno(EIO);
+@@ -166,7 +167,7 @@ namespace
+     }
+ 
+     if (target.clear_killed_move) {
+-        desc->files.add_copies_left_by_killed_move(*leftovers, paths, target.parent);
++        desc->files->add_copies_left_by_killed_move(*leftovers, paths, target.parent);
+     }
+ 
+     return leftovers;
+@@ -203,7 +204,7 @@ void remove_leftovers(
+     };
+ 
+     auto error = tr_error{};
+-    desc->files.remove(desc->search_paths(), desc->name, remove_func, &error, on_progress);
++    desc->files->remove(desc->search_paths(), desc->name, remove_func, &error, on_progress);
+     return error;
+ }
+ 
+@@ -303,12 +304,12 @@ time_t sync_partial_suffix_on_disk(StorageDescriptor const& desc, tr_file_index_
+ 
+ time_t sync_completed_file_on_disk(StorageDescriptor const& desc, tr_file_index_t const file)
+ {
+-    return file < desc.files.file_count() ? sync_partial_suffix_on_disk(desc, file, true) : time_t{};
++    return file < desc.files->file_count() ? sync_partial_suffix_on_disk(desc, file, true) : time_t{};
+ }
+ 
+ void sync_partial_suffixes_on_disk(StorageDescriptor const& desc, tr_bitfield const& complete)
+ {
+-    for (tr_file_index_t file = 0, n_files = desc.files.file_count(); file < n_files; ++file) {
++    for (tr_file_index_t file = 0, n_files = desc.files->file_count(); file < n_files; ++file) {
+         sync_partial_suffix_on_disk(desc, file, complete.test(file));
+     }
+ }
+@@ -320,12 +321,12 @@ void create_empty_files_on_disk(StorageDescriptor const& desc)
+         return;
+     }
+ 
+-    for (tr_file_index_t file = 0, n_files = desc.files.file_count(); file < n_files; ++file) {
+-        if (desc.files.file_size(file) != 0U || !desc.files_wanted.test(file) || desc.find(file)) {
++    for (tr_file_index_t file = 0, n_files = desc.files->file_count(); file < n_files; ++file) {
++        if (desc.files->file_size(file) != 0U || !desc.files_wanted.test(file) || desc.find(file)) {
+             continue;
+         }
+ 
+-        auto const filename = tr_pathbuf{ desc.current_dir, '/', desc.files.path(file) };
++        auto const filename = tr_pathbuf{ desc.current_dir.sv(), '/', desc.files->path(file) };
+         tr_sys_dir_create(tr_sys_path_dirname(filename), TR_SYS_DIR_CREATE_PARENTS, 0777);
+         if (auto const fd = tr_sys_file_open(filename, TR_SYS_FILE_WRITE | TR_SYS_FILE_CREATE | TR_SYS_FILE_SEQUENTIAL, 0666);
+             fd != TR_BAD_SYS_FILE) {
+@@ -338,7 +339,7 @@ void create_empty_files_on_disk(StorageDescriptor const& desc)
+ std::vector<std::optional<tr_torrent_files::FoundFile>> find_files(StorageDescriptor const& desc, bool const stop_at_first)
+ {
+     auto found = std::vector<std::optional<tr_torrent_files::FoundFile>>{};
+-    auto const n_files = desc.files.file_count();
++    auto const n_files = desc.files->file_count();
+     found.reserve(n_files);
+     for (tr_file_index_t file = 0; file < n_files; ++file) {
+         found.emplace_back(desc.find(file));
+@@ -551,6 +552,25 @@ void LocalData::find_files(
+     }
+ }
+ 
++void LocalData::read_piece_hashes(
++    tr_torrent_id_t const id,
++    std::string torrent_file, // NOLINT(performance-unnecessary-value-param)
++    tr_sha1_digest_t const& info_hash,
++    tr_piece_index_t const piece_count,
++    OnPieceHashes on_read) // NOLINT(performance-unnecessary-value-param)
++{
++    TR_ASSERT(on_read);
++
++    if (threaded_) {
++        threaded_->read_piece_hashes(id, std::move(torrent_file), info_hash, piece_count, std::move(on_read));
++        return;
++    }
++
++    auto error = tr_error{};
++    auto hashes = tr_torrent_metainfo::read_piece_hashes(torrent_file, info_hash, piece_count, &error);
++    on_read(id, error, std::move(hashes));
++}
++
+ void LocalData::move(tr_torrent_id_t const id, MoveRequest request) // NOLINT(performance-unnecessary-value-param)
+ {
+     if (threaded_) {
+diff --git libtransmission/local-data.h libtransmission/local-data.h
+index 8f44288..dfa24d1 100644
+--- libtransmission/local-data.h
++++ libtransmission/local-data.h
+@@ -144,6 +144,10 @@ public:
+     // The views refer to the torrent's storage descriptor.
+     using OnFound = std::function<void(tr_torrent_id_t, std::span<std::optional<tr_torrent_files::FoundFile> const> found)>;
+ 
++    // Required. `hashes` is null if they couldn't be read, as `error` says.
++    using OnPieceHashes = std::function<
++        void(tr_torrent_id_t, tr_error const& error, std::shared_ptr<std::vector<tr_sha1_digest_t> const> hashes)>;
++
+     struct MoveRequest {
+         // Required. Runs when the move starts, after the ops queued before it.
+         std::function<MoveTarget()> parent;
+@@ -271,6 +275,14 @@ public:
+     // empty if the torrent is gone.
+     void find_files(tr_torrent_id_t id, bool stop_at_first, OnFound on_found);
+ 
++    // Reads every piece's hash from `torrent_file`, as tr_torrent_metainfo::read_piece_hashes()
++    void read_piece_hashes(
++        tr_torrent_id_t id,
++        std::string torrent_file,
++        tr_sha1_digest_t const& info_hash,
++        tr_piece_index_t piece_count,
++        OnPieceHashes on_read);
++
+     void move(tr_torrent_id_t id, MoveRequest request);
+     void remove(tr_torrent_id_t id, tr_torrent_remove_func remove_func, OnRemove on_remove = {});
+     void rename(tr_torrent_id_t id, RenameRequest request);
+diff --git libtransmission/resume.cc libtransmission/resume.cc
+index 046f20d..576f9cf 100644
+--- libtransmission/resume.cc
++++ libtransmission/resume.cc
+@@ -9,6 +9,7 @@
+ #include <cstring>
+ #include <ctime>
+ #include <limits>
++#include <optional>
+ #include <string_view>
+ #include <vector>
+ 
+@@ -510,14 +511,25 @@ tr_resume::fields_t load_filenames(tr_variant::Map const& map, tr_torrent* tor)
+         return {};
+     }
+ 
++    auto files = std::optional<tr_torrent_files>{};
+     for (tr_file_index_t i = 0; i < n_files; ++i)
+     {
+         if (auto const subpath = subpaths[i]; subpath != tor->file_subpath(i))
+         {
+-            tor->set_file_subpath(i, subpath);
++            if (!files)
++            {
++                files = tor->files();
++            }
++
++            files->set_path(i, subpath);
+         }
+     }
+ 
++    if (files)
++    {
++        tor->set_files(std::move(*files));
++    }
++
+     return tr_resume::Filenames;
+ }
+ 
+@@ -749,7 +761,10 @@ tr_resume::fields_t load_from_file(tr_torrent* tor, tr_torrent::ResumeHelper& he
+ {
+     TR_ASSERT(tr_isTorrent(tor));
+ 
+-    tr_torrent_metainfo::migrate_file(tor->session->resumeDir(), tor->name(), tor->info_hash_string(), ".resume"sv);
++    if (tor->session->mayWriteConfigDir())
++    {
++        tr_torrent_metainfo::migrate_file(tor->session->resumeDir(), tor->name(), tor->info_hash_string(), ".resume"sv);
++    }
+ 
+     auto const filename = tor->resume_file();
+     auto benc = std::vector<char>{};
+diff --git libtransmission/rpcimpl.cc libtransmission/rpcimpl.cc
+index 7b98aa2..f9b60c3 100644
+--- libtransmission/rpcimpl.cc
++++ libtransmission/rpcimpl.cc
+@@ -1725,8 +1725,14 @@ void onMetadataFetched(tr_web::FetchResponse const& web_response)
+ 
+     if (status == 200 || status == 221) /* http or ftp success.. */
+     {
+-        data->ctor.set_metainfo(body);
+-        add_torrent_impl(data->data, data->ctor);
++        if (data->ctor.set_metainfo(body))
++        {
++            add_torrent_impl(data->data, data->ctor);
++        }
++        else
++        {
++            tr_rpc_idle_done(data->data, JsonRpc::Error::CORRUPT_TORRENT, {});
++        }
+     }
+     else
+     {
+diff --git libtransmission/session.cc libtransmission/session.cc
+index deb3d16..abef96c 100644
+--- libtransmission/session.cc
++++ libtransmission/session.cc
+@@ -1053,7 +1053,10 @@ void tr_sessionSetIncompleteFileNamingEnabled(tr_session* session, bool enabled)
+ {
+     TR_ASSERT(session != nullptr);
+ 
+-    session->settings_.is_incomplete_file_naming_enabled = enabled;
++    {
++        auto const lock = session->unique_lock();
++        session->settings_.is_incomplete_file_naming_enabled = enabled;
++    }
+     session->run_in_session_thread([session] { session->invalidate_storage_descriptors(); });
+ }
+ 
+diff --git libtransmission/storage-descriptor.cc libtransmission/storage-descriptor.cc
+index 5299785..2daa25b 100644
+--- libtransmission/storage-descriptor.cc
++++ libtransmission/storage-descriptor.cc
+@@ -34,7 +34,7 @@ small::max_size_vector<std::string_view, 2> search_paths(
+ 
+ std::optional<tr_torrent_files::FoundFile> StorageDescriptor::find(tr_file_index_t const file_index) const
+ {
+-    return files.find(file_index, search_paths());
++    return files->find(file_index, search_paths());
+ }
+ 
+ } // namespace tr
+diff --git libtransmission/storage-descriptor.h libtransmission/storage-descriptor.h
+index cf0e28d..463f0f5 100644
+--- libtransmission/storage-descriptor.h
++++ libtransmission/storage-descriptor.h
+@@ -9,6 +9,7 @@
+ #error only libtransmission should #include this header.
+ #endif
+ 
++#include <memory>
+ #include <optional>
+ #include <string>
+ #include <string_view>
+@@ -18,6 +19,7 @@
+ #include "libtransmission/bitfield.h"
+ #include "libtransmission/block-info.h"
+ #include "libtransmission/file-piece-map.h"
++#include "libtransmission/interned-string.h"
+ #include "libtransmission/open-files.h"
+ #include "libtransmission/torrent-files.h"
+ #include "libtransmission/transmission.h"
+@@ -45,8 +47,8 @@ struct StorageDescriptor {
+     tr_torrent_id_t id = {};
+ 
+     tr_block_info block_info;
+-    tr_torrent_files files;
+-    tr_file_piece_map fpm;
++    std::shared_ptr<tr_torrent_files const> files = tr_torrent_files::empty_shared();
++    std::shared_ptr<tr_file_piece_map const> fpm = tr_file_piece_map::empty_shared();
+ 
+     // Only wanted files get preallocated when they're created.
+     tr_bitfield files_wanted{ 0 };
+@@ -54,11 +56,11 @@ struct StorageDescriptor {
+     // The torrent name, for log messages.
+     std::string name;
+ 
+-    std::string download_dir;
+-    std::string incomplete_dir;
++    tr_interned_string download_dir;
++    tr_interned_string incomplete_dir;
+ 
+     // Where new files are created. One of the two dirs above.
+-    std::string current_dir;
++    tr_interned_string current_dir;
+ 
+     tr_open_files::Preallocation preallocation = tr_open_files::Preallocation::None;
+ 
+@@ -68,7 +70,7 @@ struct StorageDescriptor {
+     // Where the files may live. The views refer to this descriptor.
+     [[nodiscard]] auto search_paths() const
+     {
+-        return tr::search_paths(download_dir, incomplete_dir);
++        return tr::search_paths(download_dir.sv(), incomplete_dir.sv());
+     }
+ 
+     // Where the file lives on disk. Looks under search_paths(), with and
+diff --git libtransmission/torrent-ctor.cc libtransmission/torrent-ctor.cc
+index b801eee..01b9281 100644
+--- libtransmission/torrent-ctor.cc
++++ libtransmission/torrent-ctor.cc
+@@ -22,6 +22,10 @@ tr_ctor::tr_ctor(tr_session* const session)
+ 
+ bool tr_ctor::set_metainfo_from_file(std::string_view filename, tr_error* error)
+ {
++    torrent_filename_.clear();
++    contents_.clear();
++    metainfo_ = {};
++
+     if (std::empty(filename))
+     {
+         if (error != nullptr)
+@@ -34,12 +38,19 @@ bool tr_ctor::set_metainfo_from_file(std::string_view filename, tr_error* error)
+ 
+     if (!tr_file_read(filename, contents_, error))
+     {
++        contents_.clear();
+         return false;
+     }
+ 
+-    torrent_filename_ = filename;
+     auto const contents_sv = std::string_view{ std::data(contents_), std::size(contents_) };
+-    return metainfo_.parse_benc(contents_sv, error);
++    if (!metainfo_.parse_benc(contents_sv, error))
++    {
++        contents_.clear();
++        return false;
++    }
++
++    torrent_filename_ = filename;
++    return true;
+ }
+ 
+ bool tr_ctor::save(std::string_view filename, tr_error* error) const
+@@ -56,7 +67,7 @@ bool tr_ctor::save(std::string_view filename, tr_error* error) const
+         return false;
+     }
+ 
+-    return tr_file_save(filename, contents_, error);
++    return tr_torrent_metainfo::save_file(filename, contents(), error);
+ }
+ 
+ void tr_ctor::init_torrent_priorities(tr_torrent& tor) const
+diff --git libtransmission/torrent-ctor.h libtransmission/torrent-ctor.h
+index 26d6d1b..59c68bd 100644
+--- libtransmission/torrent-ctor.h
++++ libtransmission/torrent-ctor.h
+@@ -49,21 +49,35 @@ public:
+     {
+         torrent_filename_.clear();
+         contents_.assign(std::begin(contents), std::end(contents));
+-        return metainfo_.parse_benc(contents, error);
++        if (!metainfo_.parse_benc(contents, error))
++        {
++            contents_.clear();
++            return false;
++        }
++
++        return true;
+     }
+ 
+     bool set_metainfo_from_magnet_link(std::string_view magnet_link, tr_error* error = nullptr)
+     {
+         torrent_filename_.clear();
++        contents_.clear();
+         metainfo_ = {};
+         return metainfo_.parseMagnet(magnet_link, error);
+     }
+ 
++    // Holds no piece hashes. tr_torrentNew() copies them out of the benc if the torrent needs them.
+     [[nodiscard]] auto const& metainfo() const noexcept
+     {
+         return metainfo_;
+     }
+ 
++    // The benc that metainfo() was parsed from, which still holds the piece hashes.
++    [[nodiscard]] std::string_view contents() const noexcept
++    {
++        return { std::data(contents_), std::size(contents_) };
++    }
++
+     [[nodiscard]] auto steal_metainfo()
+     {
+         auto tmp = tr_torrent_metainfo{};
+@@ -252,6 +266,7 @@ private:
+     std::vector<tr_file_index_t> normal_;
+     std::vector<tr_file_index_t> high_;
+ 
++    // metainfo_ is parsed without its piece hashes, which stay in here.
+     std::vector<char> contents_;
+ 
+     std::string incomplete_dir_;
+diff --git libtransmission/torrent-files.cc libtransmission/torrent-files.cc
+index f187096..01735ad 100644
+--- libtransmission/torrent-files.cc
++++ libtransmission/torrent-files.cc
+@@ -10,6 +10,7 @@
+ #include <functional>
+ #include <iterator>
+ #include <map>
++#include <memory>
+ #include <optional>
+ #include <set>
+ #include <span>
+@@ -131,6 +132,12 @@ void add_tree(std::set<std::string>& trees, std::string_view const base, std::st
+ 
+ // ---
+ 
++std::shared_ptr<tr_torrent_files const> const& tr_torrent_files::empty_shared()
++{
++    static auto const empty = std::make_shared<tr_torrent_files const>();
++    return empty;
++}
++
+ std::optional<tr_torrent_files::FoundFile> tr_torrent_files::find(
+     tr_file_index_t const file_index,
+     std::span<std::string_view const> const paths) const
+diff --git libtransmission/torrent-files.h libtransmission/torrent-files.h
+index 9f71793..a4728b0 100644
+--- libtransmission/torrent-files.h
++++ libtransmission/torrent-files.h
+@@ -10,6 +10,7 @@
+ #include <cstdint> // uint64_t
+ #include <functional>
+ #include <iterator>
++#include <memory>
+ #include <optional>
+ #include <set>
+ #include <span>
+@@ -32,6 +33,8 @@ struct tr_error;
+ struct tr_torrent_files
+ {
+ public:
++    [[nodiscard]] static std::shared_ptr<tr_torrent_files const> const& empty_shared();
++
+     [[nodiscard]] TR_CONSTEXPR20 bool empty() const noexcept
+     {
+         return std::empty(files_);
+diff --git libtransmission/torrent-magnet.cc libtransmission/torrent-magnet.cc
+index 03435f9..8730156 100644
+--- libtransmission/torrent-magnet.cc
++++ libtransmission/torrent-magnet.cc
+@@ -8,8 +8,6 @@
+ #include <cstdint>
+ #include <cstdlib>
+ #include <ctime>
+-#include <fstream>
+-#include <ios>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -89,7 +87,7 @@ void tr_torrent::maybe_start_metadata_transfer(int64_t const size) noexcept
+ {
+     TR_ASSERT(piece >= 0);
+ 
+-    if (!has_metainfo())
++    if (!has_metainfo() || !has_torrent_file_)
+     {
+         return {};
+     }
+@@ -102,21 +100,14 @@ void tr_torrent::maybe_start_metadata_transfer(int64_t const size) noexcept
+         return {};
+     }
+ 
+-    auto in = std::ifstream{ torrent_file(), std::ios_base::in | std::ios_base::binary };
+-    if (!in.is_open())
+-    {
+-        return {};
+-    }
+     auto const offset_in_info_dict = piece * MetadataPieceSize;
+-    if (auto const offset_in_file = info_dict_offset() + offset_in_info_dict; !in.seekg(offset_in_file))
+-    {
+-        return {};
+-    }
+-
+     auto const piece_len = static_cast<size_t>(offset_in_info_dict + MetadataPieceSize) <= info_dict_size ?
+         MetadataPieceSize :
+         info_dict_size - offset_in_info_dict;
+-    if (auto ret = tr_metadata_piece(piece_len); in.read(reinterpret_cast<char*>(std::data(ret)), std::size(ret)))
++    if (auto ret = tr_metadata_piece(piece_len); tr_torrent_metainfo::read_file_bytes(
++            torrent_file(),
++            info_dict_offset() + offset_in_info_dict,
++            { std::data(ret), std::size(ret) }))
+     {
+         return ret;
+     }
+@@ -126,17 +117,31 @@ void tr_torrent::maybe_start_metadata_transfer(int64_t const size) noexcept
+ 
+ bool tr_torrent::use_metainfo_from_file(tr_torrent_metainfo const* metainfo, char const* filename_in, tr_error* error)
+ {
+-    // add .torrent file
+-    if (!tr_sys_path_copy(filename_in, torrent_file().c_str(), error))
++    auto tm = *metainfo;
++    if (tm.has_v1_metadata() && !tm.piece_hashes())
+     {
+-        return false;
++        auto hashes = tr_torrent_metainfo::read_piece_hashes(filename_in, tm.info_hash(), tm.piece_count(), error);
++        if (!hashes)
++        {
++            return false;
++        }
++
++        tm.set_piece_hashes(std::move(hashes));
+     }
+ 
+-    // remove .magnet file
+-    tr_sys_path_remove(magnet_file());
++    // The stored files belong to the session that holds the config dir.
++    if (session->mayWriteConfigDir())
++    {
++        if (!tr_torrent_metainfo::copy_file(filename_in, torrent_file(), error))
++        {
++            return false;
++        }
++
++        tr_sys_path_remove(magnet_file());
++    }
+ 
+     // tor should keep this metainfo
+-    set_metainfo(*metainfo);
++    set_metainfo(std::move(tm));
+ 
+     metadata_download_.reset();
+ 
+@@ -190,36 +195,6 @@ namespace set_metadata_piece_helpers
+ 
+     return top;
+ }
+-
+-// Returns a torrent file and the offset of `info_dict` in it.
+-// `info_dict` is copied as it is.
+-// Re-encoding a dict that isn't canonical changes its hash.
+-[[nodiscard]] std::pair<std::string, size_t> build_metainfo(tr_torrent_metainfo const& tm, std::string_view const info_dict)
+-{
+-    static auto constexpr BencodedInfoKey = std::string_view{ "4:info" };
+-
+-    // entries are written in key order, so the info dict goes between these two
+-    auto before = tr_variant::Map{};
+-    auto after = tr_variant::Map{};
+-    for (auto& [key, val] : build_metainfo_except_info_dict(tm))
+-    {
+-        auto& map = tr_quark_get_string_view(key) < tr_quark_get_string_view(TR_KEY_info) ? before : after;
+-        map.try_emplace(key, std::move(val));
+-    }
+-
+-    auto const serde = tr_variant_serde::benc();
+-    auto const head = serde.to_string(tr_variant{ std::move(before) });
+-    auto const tail = serde.to_string(tr_variant{ std::move(after) });
+-
+-    auto benc = std::string{};
+-    benc.reserve(std::size(head) + std::size(BencodedInfoKey) + std::size(info_dict) + std::size(tail));
+-    benc.append(head, 0U, std::size(head) - 1U); // all but the closing 'e'
+-    benc.append(BencodedInfoKey);
+-    auto const offset = std::size(benc);
+-    benc.append(info_dict);
+-    benc.append(tail, 1U); // all but the opening 'd'
+-    return { std::move(benc), offset };
+-}
+ } // namespace set_metadata_piece_helpers
+ } // namespace
+ 
+@@ -243,7 +218,9 @@ namespace set_metadata_piece_helpers
+     }
+ 
+     // checksum passed; now make a torrent file around `metadata`
+-    auto const [benc, offset] = build_metainfo(metainfo(), { std::data(metadata), std::size(metadata) });
++    auto const [benc, offset] = tr_torrent_metainfo::make_benc(
++        build_metainfo_except_info_dict(metainfo()),
++        { std::data(metadata), std::size(metadata) });
+ 
+     // does this synthetic torrent file parse?
+     auto metainfo = tr_torrent_metainfo{};
+@@ -266,16 +243,19 @@ namespace set_metadata_piece_helpers
+ 
+     TR_ASSERT(metainfo.info_hash() == info_hash());
+ 
+-    // save it
+-    if (!tr_file_save(torrent_file(), benc, error))
++    // The stored files belong to the session that holds the config dir.
++    if (session->mayWriteConfigDir())
+     {
+-        return false;
+-    }
++        if (!tr_torrent_metainfo::save_file(torrent_file(), benc, error))
++        {
++            return false;
++        }
+ 
+-    // remove .magnet file
+-    tr_sys_path_remove(magnet_file());
++        tr_sys_path_remove(magnet_file());
++    }
+ 
+-    // tor should keep this metainfo
++    // tor should keep this metainfo, and its hashes for the download ahead
++    metainfo.set_piece_hashes(metainfo.piece_hashes_in(benc));
+     set_metainfo(metainfo);
+ 
+     return true;
+@@ -352,6 +332,7 @@ void tr_torrent::set_metadata_piece(int64_t const piece, void const* const data,
+         session->queue_session_thread(
+             [s = session, id = id()]
+             {
++                auto const lock = s->unique_lock();
+                 if (auto* tor = s->torrents().get(id); tor != nullptr)
+                 {
+                     tor->on_have_all_metainfo();
+diff --git libtransmission/torrent-metainfo.cc libtransmission/torrent-metainfo.cc
+index b323574..507199d 100644
+--- libtransmission/torrent-metainfo.cc
++++ libtransmission/torrent-metainfo.cc
+@@ -4,10 +4,16 @@
+ // License text can be found in the licenses/ folder.
+ 
+ #include <algorithm>
++#include <array>
+ #include <cerrno> // for EINVAL
+ #include <cstddef>
+ #include <cstdint>
++#include <functional> // std::hash
++#include <memory>
++#include <mutex>
+ #include <optional>
++#include <shared_mutex>
++#include <span>
+ #include <string>
+ #include <string_view>
+ #include <utility>
+@@ -20,8 +26,10 @@
+ #include "libtransmission/benc.h"
+ #include "libtransmission/crypto-utils.h"
+ #include "libtransmission/error.h"
++#include "libtransmission/file-utils.h"
+ #include "libtransmission/file.h"
+ #include "libtransmission/log.h"
++#include "libtransmission/quark.h"
+ #include "libtransmission/torrent-files.h"
+ #include "libtransmission/torrent-metainfo.h"
+ #include "libtransmission/tr-assert.h"
+@@ -58,6 +66,23 @@ std::string tr_torrent_metainfo::fix_webseed_url(tr_torrent_metainfo const& tm,
+ namespace
+ {
+ auto constexpr MaxBencDepth = 32;
++
++// Reads of a stored .torrent file take this shared, and its rewrites and
++// removals take it unique, since Windows won't replace or remove an open file.
++// Every path to a stored file shares its basename, so stripes go by basename.
++[[nodiscard]] std::shared_mutex& torrent_file_mutex(std::string_view const filename)
++{
++    // Leaked on purpose, so a worker thread still reading during static
++    // destruction never meets a destroyed mutex.
++    static auto* const mutexes = new std::array<std::shared_mutex, 64>{};
++    return (*mutexes)[std::hash<std::string_view>{}(tr_sys_path_basename(filename)) % std::size(*mutexes)];
++}
++
++[[nodiscard]] std::shared_ptr<std::vector<tr_sha1_digest_t> const> copy_piece_hashes(char const* const src, size_t const n)
++{
++    auto const* const first = reinterpret_cast<tr_sha1_digest_t const*>(src);
++    return std::make_shared<std::vector<tr_sha1_digest_t> const>(first, first + n);
++}
+ } // namespace
+ 
+ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDepth>
+@@ -65,6 +90,8 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
+     using BasicHandler = transmission::benc::BasicHandler<MaxBencDepth>;
+ 
+     tr_torrent_metainfo& tm_;
++    tr_torrent_files files_;
++    size_t n_pieces_ = 0;
+     uint32_t piece_size_ = {};
+     int64_t length_ = 0;
+     std::string encoding_ = "UTF-8";
+@@ -112,6 +139,12 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
+         }
+         else if (pathIs(InfoKey))
+         {
++            if (!std::empty(info_dict_begin_))
++            {
++                context.error.set(EINVAL, "duplicate 'info' dict");
++                return false;
++            }
++
+             info_dict_begin_ = context.raw();
+             tm_.info_dict_offset_ = context.tokenSpan().first;
+         }
+@@ -170,7 +203,7 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
+     {
+         if (pathIs(InfoKey, FilesKey))
+         {
+-            state_ = std::empty(tm_.files_) ? State::Files : State::FilesIgnored;
++            state_ = std::empty(files_) ? State::Files : State::FilesIgnored;
+             file_subpath_.clear();
+             file_length_ = 0;
+         }
+@@ -382,8 +415,12 @@ struct MetainfoHandler final : public transmission::benc::BasicHandler<MaxBencDe
+                 return false;
+             }
+ 
+-            tm_.pieces_.resize(len / Sha1Len);
+-            std::copy_n(std::data(value), len, reinterpret_cast<char*>(std::data(tm_.pieces_)));
++            n_pieces_ = len / Sha1Len;
++            if (len != 0U)
++            {
++                tm_.pieces_offset_in_info_dict_ = static_cast<uint64_t>(context.tokenSpan().second) - len -
++                    tm_.info_dict_offset_;
++            }
+         }
+         else if (pathStartsWith(PieceLayersKey))
+         {
+@@ -467,7 +504,7 @@ private:
+         }
+         else
+         {
+-            tm_.files_.add(file_subpath_, file_length_);
++            files_.add(file_subpath_, file_length_);
+         }
+ 
+         file_length_ = 0;
+@@ -492,7 +529,7 @@ private:
+ 
+         // FIXME: update for hybrid torrents with duplicate info between "file tree" and "files"
+         // when "file tree" (bittorrent v2) supported
+-        auto sorted_paths = tm_.files_.sorted_by_path();
++        auto sorted_paths = files_.sorted_by_path();
+         if (auto dupe = std::adjacent_find(
+                 sorted_paths.begin(),
+                 sorted_paths.end(),
+@@ -507,7 +544,7 @@ private:
+         tr_torrent_files::sanitize_subpath(tm_.name_, root);
+         if (!std::empty(root))
+         {
+-            tm_.files_.insert_subpath_prefix(root);
++            files_.insert_subpath_prefix(root);
+         }
+ 
+         TR_ASSERT(info_dict_begin_[0] == 'd');
+@@ -518,6 +555,7 @@ private:
+         auto const hash = tr_sha1::digest(info_dict_benc);
+ 
+         tm_.info_hash_ = hash;
++        tm_.info_dict_hash_ = hash;
+         tm_.info_hash_str_ = tr_sha1_to_string(tm_.info_hash_);
+         if (tm_.has_v2_metadata())
+         {
+@@ -537,15 +575,15 @@ private:
+         // If 'length' is present then the download represents a single file,
+         // otherwise it represents a set of files which go in a directory structure.
+         // In the single file case, 'length' maps to the length of the file in bytes."
+-        if (tm_.file_count() == 0 && length_ != 0 && !std::empty(tm_.name_))
++        if (files_.file_count() == 0 && length_ != 0 && !std::empty(tm_.name_))
+         {
+-            tm_.files_.add(tr_torrent_files::sanitize_subpath(tm_.name_), length_);
++            files_.add(tr_torrent_files::sanitize_subpath(tm_.name_), length_);
+         }
+ 
+         if (auto const has_metainfo = tm_.info_dict_size() != 0U; has_metainfo)
+         {
+             // do some sanity checks to make sure the torrent looks sane
+-            if (tm_.file_count() == 0)
++            if (files_.file_count() == 0)
+             {
+                 if (!context.error)
+                 {
+@@ -563,8 +601,8 @@ private:
+                 return false;
+             }
+ 
+-            tm_.block_info_ = tr_block_info{ tm_.files_.total_size(), piece_size_ };
+-            if (tm_.block_info_.piece_count() != std::size(tm_.pieces_))
++            tm_.block_info_ = tr_block_info{ files_.total_size(), piece_size_ };
++            if (tm_.block_info_.piece_count() != n_pieces_)
+             {
+                 if (!context.error)
+                 {
+@@ -573,11 +611,12 @@ private:
+                         fmt::format(
+                             "'pieces' and torrent size mismatch: {}, {}",
+                             tm_.block_info_.piece_count(),
+-                            std::size(tm_.pieces_)));
++                            n_pieces_));
+                 }
+                 return false;
+             }
+ 
++            tm_.files_ = std::make_shared<tr_torrent_files const>(std::move(files_));
+             return true;
+         }
+ 
+@@ -655,21 +694,53 @@ private:
+ namespace
+ {
+ // Finds the info dict the way MetainfoHandler does, skipping the rest of its work.
+-struct InfoDictOffsetHandler final : public transmission::benc::BasicHandler<MaxBencDepth>
++struct PieceHashesHandler final : public transmission::benc::BasicHandler<MaxBencDepth>
+ {
+     using BasicHandler = transmission::benc::BasicHandler<MaxBencDepth>;
+ 
+-    std::optional<uint64_t> offset;
++    std::string_view info_dict_begin;
++    std::string_view pieces;
++    tr_sha1_digest_t info_hash = {};
+ 
+     bool StartDict(Context const& context) override
+     {
+         if (pathIs("info"sv))
+         {
+-            offset = context.tokenSpan().first;
++            info_dict_begin = context.raw();
++            pieces = {};
+         }
+ 
+         return BasicHandler::StartDict(context);
+     }
++
++    bool EndDict(Context const& context) override
++    {
++        BasicHandler::EndDict(context);
++
++        if (pathIs("info"sv))
++        {
++            char const* const begin = std::data(info_dict_begin);
++            char const* const end = &context.raw().back() + 1;
++            info_hash = tr_sha1::digest(std::string_view{ begin, static_cast<size_t>(end - begin) });
++        }
++
++        return true;
++    }
++
++    bool String(std::string_view const value, Context const& /*context*/) override
++    {
++        if (pathIs("info"sv, "pieces"sv))
++        {
++            pieces = value;
++        }
++        else if (pathIs("magnet-info"sv, "info_hash"sv) && std::size(value) == std::size(info_hash))
++        {
++            // compatibility with Transmission <= 3.0
++            std::copy_n(std::data(value), std::size(value), reinterpret_cast<char*>(std::data(info_hash)));
++        }
++
++        return true;
++    }
+ };
+ } // namespace
+ 
+@@ -703,6 +774,7 @@ bool tr_torrent_metainfo::parse_benc(std::string_view benc, tr_error* error)
+ 
+     if (!ok)
+     {
++        *this = tr_torrent_metainfo{};
+         return false;
+     }
+ 
+@@ -728,49 +800,160 @@ bool tr_torrent_metainfo::parse_torrent_file(std::string_view filename, std::vec
+ 
+ bool tr_torrent_metainfo::save_announce_list(std::string_view const benc_filename, tr_error* const error)
+ {
++    auto contents = std::vector<char>{};
++    if (!tr_file_read(benc_filename, contents, error))
++    {
++        return false;
++    }
++    auto const old_benc = std::string_view{ std::data(contents), std::size(contents) };
++
++    // The info dict is where the last parse or save found it.
++    auto const info_dict = info_dict_offset_ <= std::size(old_benc) ? old_benc.substr(info_dict_offset_, info_dict_size_) :
++                                                                      std::string_view{};
++    if (std::size(info_dict) != info_dict_size_ || tr_sha1::digest(info_dict) != info_dict_hash_)
++    {
++        if (error != nullptr)
++        {
++            error->set(EINVAL, "torrent file has changed");
++        }
++        return false;
++    }
++
++    static auto constexpr EmptyDict = "de"sv;
++    auto stub = std::string{};
++    stub.reserve(std::size(old_benc) - std::size(info_dict) + std::size(EmptyDict));
++    stub.append(old_benc.substr(0U, info_dict_offset_));
++    stub.append(EmptyDict);
++    stub.append(old_benc.substr(info_dict_offset_ + info_dict_size_));
++
+     auto serde = tr_variant_serde::benc();
+-    auto top = serde.parse_file(benc_filename);
+-    if (!top)
++    auto top = serde.inplace().parse(stub);
++    auto* const map = top ? top->get_if<tr_variant::Map>() : nullptr;
++    if (map == nullptr)
+     {
+         if (error != nullptr)
+         {
+-            *error = std::move(serde.error_);
++            *error = top ? tr_error{ EINVAL, "invalid metainfo" } : std::move(serde.error_);
+         }
+ 
+         return false;
+     }
+ 
+-    if (auto* const map = top->get_if<tr_variant::Map>(); map != nullptr)
++    map->erase(TR_KEY_info);
++    announce_list().add_to_map(*map);
++
++    // The info dict keeps its own bytes, which the info hash covers.
++    auto const [benc, offset] = make_benc(std::move(*map), info_dict);
++    if (!save_file(benc_filename, benc, error))
+     {
+-        announce_list().add_to_map(*map);
++        return false;
+     }
+ 
+-    // find the info dict before writing, so a rewrite without one leaves the file untouched
+-    auto const benc = serde.to_string(*top);
+-    auto stack = transmission::benc::ParserStack<MaxBencDepth>{};
+-    auto handler = InfoDictOffsetHandler{};
+-    if (!transmission::benc::parse(benc, stack, handler, nullptr, error))
++    info_dict_offset_ = offset;
++    return true;
++}
++
++std::pair<std::string, uint64_t> tr_torrent_metainfo::make_benc(tr_variant::Map top, std::string_view const info_dict)
++{
++    static auto constexpr InfoKey = "info"sv;
++    static auto constexpr BencodedInfoKey = "4:info"sv;
++
++    // The encoder writes keys in order, so the info dict goes between these two.
++    auto before = tr_variant::Map{};
++    auto after = tr_variant::Map{};
++    for (auto& [key, val] : top)
+     {
+-        return false;
++        auto const key_sv = tr_quark_get_string_view(key);
++        TR_ASSERT(key_sv != InfoKey);
++        (key_sv < InfoKey ? before : after)[key] = std::move(val);
++    }
++
++    auto const serde = tr_variant_serde::benc();
++    auto const head = serde.to_string(tr_variant{ std::move(before) });
++    auto const tail = serde.to_string(tr_variant{ std::move(after) });
++
++    auto benc = std::string{};
++    benc.reserve(std::size(head) + std::size(BencodedInfoKey) + std::size(info_dict) + std::size(tail));
++    benc.append(head, 0U, std::size(head) - 1U); // all but the closing 'e'
++    benc.append(BencodedInfoKey);
++    auto const offset = uint64_t{ std::size(benc) };
++    benc.append(info_dict);
++    benc.append(tail, 1U); // all but the opening 'd'
++    return { std::move(benc), offset };
++}
++
++std::shared_ptr<std::vector<tr_sha1_digest_t> const> tr_torrent_metainfo::read_piece_hashes(
++    std::string_view const benc_filename,
++    tr_sha1_digest_t const& info_hash,
++    tr_piece_index_t const piece_count,
++    tr_error* const error)
++{
++    auto contents = std::vector<char>{};
++    {
++        auto const lock = std::shared_lock{ torrent_file_mutex(benc_filename) };
++        if (auto read_error = tr_error{}; !tr_file_read(benc_filename, contents, &read_error))
++        {
++            if (error != nullptr)
++            {
++                *error = std::move(read_error);
++            }
++
++            return {};
++        }
+     }
+ 
+-    if (!handler.offset)
++    static auto constexpr Sha1Len = std::tuple_size_v<tr_sha1_digest_t>;
++    auto stack = transmission::benc::ParserStack<MaxBencDepth>{};
++    auto handler = PieceHashesHandler{};
++    if (!transmission::benc::parse({ std::data(contents), std::size(contents) }, stack, handler) ||
++        handler.info_hash != info_hash || std::size(handler.pieces) != size_t{ piece_count } * Sha1Len)
+     {
+         if (error != nullptr)
+         {
+-            error->set(EINVAL, "missing 'info' dict");
++            error->set(EINVAL, "torrent file has changed");
+         }
+ 
++        return {};
++    }
++
++    return copy_piece_hashes(std::data(handler.pieces), piece_count);
++}
++
++bool tr_torrent_metainfo::read_file_bytes(
++    std::string_view const benc_filename,
++    uint64_t const offset,
++    std::span<std::byte> const setme,
++    tr_error* const error)
++{
++    auto const lock = std::shared_lock{ torrent_file_mutex(benc_filename) };
++    auto const fd = tr_sys_file_open(benc_filename, TR_SYS_FILE_READ, 0, error);
++    if (fd == TR_BAD_SYS_FILE)
++    {
+         return false;
+     }
+ 
+-    if (!tr_file_save(benc_filename, benc, error))
++    auto n_read = uint64_t{};
++    auto const ok = tr_sys_file_read_at(fd, std::data(setme), std::size(setme), offset, &n_read, error);
++    tr_sys_file_close(fd);
++    if (ok && n_read != std::size(setme))
+     {
++        if (error != nullptr)
++        {
++            error->set(EINVAL, "file is too short");
++        }
++
+         return false;
+     }
+ 
+-    info_dict_offset_ = *handler.offset;
+-    return true;
++    return ok;
++}
++
++std::shared_ptr<std::vector<tr_sha1_digest_t> const> tr_torrent_metainfo::piece_hashes_in(std::string_view const benc) const
++{
++    auto const n_pieces = size_t{ piece_count() };
++    auto const offset = info_dict_offset_ + pieces_offset_in_info_dict_;
++    TR_ASSERT(offset + (n_pieces * sizeof(tr_sha1_digest_t)) <= std::size(benc));
++    return copy_piece_hashes(std::data(benc) + offset, n_pieces);
+ }
+ 
+ std::string tr_torrent_metainfo::make_filename(
+@@ -801,6 +984,21 @@ std::string tr_torrent_metainfo::make_filename(
+     return std::string{ filename.sv() };
+ }
+ 
++bool tr_torrent_metainfo::save_file(std::string_view const benc_filename, std::string_view const benc, tr_error* const error)
++{
++    auto const lock = std::unique_lock{ torrent_file_mutex(benc_filename) };
++    return tr_file_save(benc_filename, benc, error);
++}
++
++bool tr_torrent_metainfo::copy_file(
++    std::string_view const src_filename,
++    std::string_view const benc_filename,
++    tr_error* const error)
++{
++    auto const lock = std::unique_lock{ torrent_file_mutex(benc_filename) };
++    return tr_file_copy_atomic(src_filename, benc_filename, error);
++}
++
+ bool tr_torrent_metainfo::migrate_file(
+     std::string_view dirname,
+     std::string_view name,
+@@ -814,25 +1012,30 @@ bool tr_torrent_metainfo::migrate_file(
+     }
+ 
+     auto const new_filename = make_filename(dirname, name, info_hash_string, BasenameFormat::Hash, suffix);
++    auto const lock = std::unique_lock{ torrent_file_mutex(new_filename) };
+     if (tr_sys_path_exists(new_filename))
+     {
+         tr_sys_path_remove(old_filename);
+         return false;
+     }
+ 
+-    auto const renamed = tr_sys_path_rename(old_filename, new_filename);
+-    if (!renamed)
++    if (auto error = tr_error{}; !tr_sys_path_rename(old_filename, new_filename, &error))
+     {
+         tr_logAddError(
+             fmt::format(
+-                fmt::runtime(_("Migrated torrent file from '{old_path}' to '{path}'")),
++                fmt::runtime(_("Couldn't migrate '{old_path}' to '{path}': {error} ({error_code})")),
+                 fmt::arg("old_path", old_filename),
+-                fmt::arg("path", new_filename)),
++                fmt::arg("path", new_filename),
++                fmt::arg("error", error.message()),
++                fmt::arg("error_code", error.code())),
+             name);
+-        return true;
++        return false;
+     }
+ 
+-    return renamed;
++    tr_logAddDebug(
++        fmt::format("Migrated '{old_path}' to '{path}'", fmt::arg("old_path", old_filename), fmt::arg("path", new_filename)),
++        name);
++    return true;
+ }
+ 
+ void tr_torrent_metainfo::remove_file(
+@@ -841,9 +1044,10 @@ void tr_torrent_metainfo::remove_file(
+     std::string_view info_hash_string,
+     std::string_view suffix)
+ {
+-    auto filename = make_filename(dirname, name, info_hash_string, BasenameFormat::NameAndPartialHash, suffix);
++    auto filename = make_filename(dirname, name, info_hash_string, BasenameFormat::Hash, suffix);
++    auto const lock = std::unique_lock{ torrent_file_mutex(filename) };
+     tr_sys_path_remove(filename, nullptr);
+ 
+-    filename = make_filename(dirname, name, info_hash_string, BasenameFormat::Hash, suffix);
++    filename = make_filename(dirname, name, info_hash_string, BasenameFormat::NameAndPartialHash, suffix);
+     tr_sys_path_remove(filename, nullptr);
+ }
+diff --git libtransmission/torrent-metainfo.h libtransmission/torrent-metainfo.h
+index 7ad05d7..5dd74cb 100644
+--- libtransmission/torrent-metainfo.h
++++ libtransmission/torrent-metainfo.h
+@@ -5,10 +5,14 @@
+ 
+ #pragma once
+ 
++#include <cstddef> // std::byte
+ #include <cstdint> // uint32_t, uint64_t
+ #include <ctime>
++#include <memory>
++#include <span>
+ #include <string>
+ #include <string_view>
++#include <utility>
+ #include <vector>
+ 
+ #include "libtransmission/transmission.h"
+@@ -17,17 +21,19 @@
+ #include "libtransmission/magnet-metainfo.h"
+ #include "libtransmission/torrent-files.h"
+ #include "libtransmission/tr-macros.h"
++#include "libtransmission/variant.h"
+ 
+ struct tr_error;
+ 
+ struct tr_torrent_metainfo : public tr_magnet_metainfo
+ {
+ public:
+-    [[nodiscard]] TR_CONSTEXPR20 auto empty() const noexcept
++    [[nodiscard]] auto empty() const noexcept
+     {
+-        return std::empty(files_);
++        return std::empty(*files_);
+     }
+ 
++    // piece_hashes() is null afterwards. piece_hashes_in() copies them out of `benc`.
+     bool parse_benc(std::string_view benc, tr_error* error = nullptr);
+ 
+     // Helper function wrapper around parseBenc().
+@@ -41,28 +47,39 @@ public:
+     // On failure, the file is left unchanged.
+     [[nodiscard]] bool save_announce_list(std::string_view benc_filename, tr_error* error = nullptr);
+ 
++    // A .torrent file of `top`'s keys and an 'info' key whose value is
++    // `info_dict`, copied as it is, since re-encoding a dict whose keys
++    // aren't sorted changes its info hash. Also returns where `info_dict` starts.
++    // `top` must not have an 'info' key.
++    [[nodiscard]] static std::pair<std::string, uint64_t> make_benc(tr_variant::Map top, std::string_view info_dict);
++
+     // FILES
+ 
+-    [[nodiscard]] constexpr auto const& files() const noexcept
++    [[nodiscard]] auto const& files() const noexcept
++    {
++        return *files_;
++    }
++    [[nodiscard]] auto const& shared_files() const noexcept
+     {
+         return files_;
+     }
+-    [[nodiscard]] TR_CONSTEXPR20 auto file_count() const noexcept
++    [[nodiscard]] auto file_count() const noexcept
+     {
+         return files().file_count();
+     }
+-    [[nodiscard]] TR_CONSTEXPR20 auto file_size(tr_file_index_t i) const
++    [[nodiscard]] auto file_size(tr_file_index_t i) const
+     {
+         return files().file_size(i);
+     }
+-    [[nodiscard]] TR_CONSTEXPR20 auto const& file_subpath(tr_file_index_t i) const
++    [[nodiscard]] auto const& file_subpath(tr_file_index_t i) const
+     {
+         return files().path(i);
+     }
+ 
+-    void set_file_subpath(tr_file_index_t i, std::string_view subpath)
++    // Replaces the whole list, since disk IO may still be reading the old one.
++    void set_files(tr_torrent_files files)
+     {
+-        files_.set_path(i, subpath);
++        files_ = std::make_shared<tr_torrent_files const>(std::move(files));
+     }
+ 
+     /// BLOCK INFO
+@@ -137,16 +154,42 @@ public:
+         return is_private_;
+     }
+ 
+-    [[nodiscard]] TR_CONSTEXPR20 tr_sha1_digest_t const& piece_hash(tr_piece_index_t piece) const
++    // The 'pieces' hashes that set_piece_hashes() gave, or null.
++    [[nodiscard]] constexpr auto const& piece_hashes() const noexcept
++    {
++        return piece_hashes_;
++    }
++
++    // Null lets them go. The .torrent file still has them.
++    void set_piece_hashes(std::shared_ptr<std::vector<tr_sha1_digest_t> const> hashes) noexcept
+     {
+-        return pieces_[piece];
++        piece_hashes_ = std::move(hashes);
+     }
+ 
++    // Copies the 'pieces' hashes out of `benc`, the bytes this was parsed from.
++    [[nodiscard]] std::shared_ptr<std::vector<tr_sha1_digest_t> const> piece_hashes_in(std::string_view benc) const;
++
++    // Reads every piece's hash from `benc_filename`, checked against `info_hash`
++    // and `piece_count`. Sets `error` only if it returns null.
++    [[nodiscard]] static std::shared_ptr<std::vector<tr_sha1_digest_t> const> read_piece_hashes(
++        std::string_view benc_filename,
++        tr_sha1_digest_t const& info_hash,
++        tr_piece_index_t piece_count,
++        tr_error* error = nullptr);
++
++    // Fills `setme` with the bytes at `offset` in `benc_filename`, such as
++    // a piece of the info dict for BEP 9 peers.
++    [[nodiscard]] static bool read_file_bytes(
++        std::string_view benc_filename,
++        uint64_t offset,
++        std::span<std::byte> setme,
++        tr_error* error = nullptr);
++
+     [[nodiscard]] TR_CONSTEXPR20 bool has_v1_metadata() const noexcept
+     {
+         // need 'pieces' field and 'files' or 'length'
+         // TODO check for 'files' or 'length'
+-        return !std::empty(pieces_);
++        return pieces_offset_in_info_dict_ != 0U;
+     }
+ 
+     [[nodiscard]] constexpr bool has_v2_metadata() const noexcept
+@@ -186,6 +229,27 @@ public:
+         return make_filename(resume_dir, name(), info_hash_string(), BasenameFormat::Hash, ".resume");
+     }
+ 
++    // These write, copy, rename, and remove a torrent's stored files while
++    // no read above has the file open, which Windows requires.
++
++    [[nodiscard]] static bool save_file(std::string_view benc_filename, std::string_view benc, tr_error* error = nullptr);
++
++    // Copies `src_filename` to `benc_filename`, which keeps its old
++    // contents until the copy is whole.
++    [[nodiscard]] static bool copy_file(
++        std::string_view src_filename,
++        std::string_view benc_filename,
++        tr_error* error = nullptr);
++
++    // Where Transmission 3.00 stored the .torrent file.
++    // migrate_file() renames it to torrent_file().
++    [[nodiscard]] auto legacy_torrent_file(std::string_view torrent_dir) const
++    {
++        return make_filename(torrent_dir, name(), info_hash_string(), BasenameFormat::NameAndPartialHash, ".torrent");
++    }
++
++    // Renames the file Transmission 3.00 named, and returns whether it did.
++    // If a file already has the current name, removes the old one instead.
+     static bool migrate_file(
+         std::string_view dirname,
+         std::string_view name,
+@@ -223,9 +287,9 @@ private:
+ 
+     tr_block_info block_info_ = tr_block_info{ 0, 0 };
+ 
+-    tr_torrent_files files_;
++    std::shared_ptr<tr_torrent_files const> files_ = tr_torrent_files::empty_shared();
+ 
+-    std::vector<tr_sha1_digest_t> pieces_;
++    std::shared_ptr<std::vector<tr_sha1_digest_t> const> piece_hashes_;
+ 
+     std::string comment_;
+     std::string creator_;
+@@ -238,6 +302,10 @@ private:
+     // See https://www.bittorrent.org/beps/bep_0009.html
+     uint64_t info_dict_size_ = 0;
+     uint64_t info_dict_offset_ = 0;
++    tr_sha1_digest_t info_dict_hash_ = {};
++
++    // 0 if the info dict has no hashes; otherwise past its leading 'd'
++    uint64_t pieces_offset_in_info_dict_ = 0;
+ 
+     bool has_magnet_info_hash_ = false;
+     bool is_private_ = false;
+diff --git libtransmission/torrent.cc libtransmission/torrent.cc
+index 548669a..c9283b2 100644
+--- libtransmission/torrent.cc
++++ libtransmission/torrent.cc
+@@ -194,6 +194,9 @@ tr_torrent* tr_torrentFindFromMagnetLink(tr_session* session, char const* magnet
+ 
+ bool tr_torrentSetMetainfoFromFile(tr_torrent* tor, tr_torrent_metainfo const* metainfo, char const* filename)
+ {
++    tr_return_val_if_fail(tr_isTorrent(tor), false);
++
++    auto const lock = tor->unique_lock();
+     if (tr_torrentHasMetadata(tor))
+     {
+         return false;
+@@ -962,9 +965,13 @@ void tr_torrentFreeInSessionThread(tr_torrent* tor)
+ 
+     if (tor->is_deleting_)
+     {
+-        tr_torrent_metainfo::remove_file(tor->session->torrentDir(), tor->name(), tor->info_hash_string(), ".torrent"sv);
+-        tr_torrent_metainfo::remove_file(tor->session->torrentDir(), tor->name(), tor->info_hash_string(), ".magnet"sv);
+-        tr_torrent_metainfo::remove_file(tor->session->resumeDir(), tor->name(), tor->info_hash_string(), ".resume"sv);
++        // The config dir's files belong to the session that holds it.
++        if (tor->session->mayWriteConfigDir())
++        {
++            tr_torrent_metainfo::remove_file(tor->session->torrentDir(), tor->name(), tor->info_hash_string(), ".torrent"sv);
++            tr_torrent_metainfo::remove_file(tor->session->torrentDir(), tor->name(), tor->info_hash_string(), ".magnet"sv);
++            tr_torrent_metainfo::remove_file(tor->session->resumeDir(), tor->name(), tor->info_hash_string(), ".resume"sv);
++        }
+     }
+     else
+     {
+@@ -982,10 +989,10 @@ void tr_torrent::on_metainfo_updated()
+ {
+     completion_ = tr_completion{ this, &block_info() };
+     obfuscated_hash_ = tr_sha1::digest("req2"sv, info_hash());
+-    fpm_ = tr_file_piece_map{ metainfo_ };
++    fpm_ = std::empty(metainfo_) ? tr_file_piece_map::empty_shared() : std::make_shared<tr_file_piece_map const>(metainfo_);
+     file_mtimes_.resize(file_count());
+-    file_priorities_ = tr_file_priorities{ &fpm_ };
+-    files_wanted_ = tr_files_wanted{ &fpm_ };
++    file_priorities_ = tr_file_priorities{ fpm_.get() };
++    files_wanted_ = tr_files_wanted{ fpm_.get() };
+     checked_pieces_ = tr_bitfield{ size_t(piece_count()) };
+     blocks_pending_write_ = tr_bitfield{ size_t(block_count()) };
+     blocks_awaiting_hash_.clear();
+@@ -1046,6 +1053,14 @@ void tr_torrent::init(tr_ctor const& ctor)
+     date_added_ = now_sec;
+     set_sequential_download(session->sequential_download());
+ 
++    auto const file_path = store_file();
++    auto const& source_filename = ctor.torrent_filename();
++    // A file that Transmission 3.00 named is the stored file once it's renamed.
++    auto const migrated = session->mayWriteConfigDir() &&
++        source_filename == metainfo_.legacy_torrent_file(session->torrentDir()) &&
++        tr_torrent_metainfo::migrate_file(session->torrentDir(), name(), info_hash_string(), ".torrent"sv);
++    auto const from_stored_file = source_filename == file_path || migrated;
++
+     tr_resume::fields_t loaded = {};
+ 
+     {
+@@ -1057,7 +1072,6 @@ void tr_torrent::init(tr_ctor const& ctor)
+         auto resume_helper = ResumeHelper{ *this };
+         loaded = tr_resume::load(this, resume_helper, tr_resume::All, ctor);
+         set_dirty(was_dirty);
+-        tr_torrent_metainfo::migrate_file(session->torrentDir(), name(), info_hash_string(), ".torrent"sv);
+     }
+ 
+     completeness_ = completion_.status();
+@@ -1100,8 +1114,6 @@ void tr_torrent::init(tr_ctor const& ctor)
+             [](auto mtime) { return mtime > 0; });
+     }
+ 
+-    auto const file_path = store_file();
+-
+     // if we don't have a local .torrent or .magnet file already,
+     // assume the torrent is new
+     bool const is_new_torrent = ctor.torrent_filename() != file_path && !tr_sys_path_exists(file_path);
+@@ -1114,7 +1126,7 @@ void tr_torrent::init(tr_ctor const& ctor)
+ 
+         if (has_metainfo()) // torrent file
+         {
+-            ctor.save(file_path, &error);
++            has_torrent_file_ = ctor.save(file_path, &error);
+         }
+         else // magnet link
+         {
+@@ -1133,6 +1145,17 @@ void tr_torrent::init(tr_ctor const& ctor)
+         }
+     }
+ 
++    // The stored file is the one parsed, so its piece hashes are where the metainfo says.
++    if (from_stored_file && session->mayWriteConfigDir())
++    {
++        has_torrent_file_ = has_metainfo();
++    }
++
++    if (has_metainfo() && !(has_torrent_file_ && has_all()))
++    {
++        metainfo_.set_piece_hashes(metainfo_.piece_hashes_in(ctor.contents()));
++    }
++
+     torrent_announcer = session->announcer_->addTorrent(this, &tr_torrent::on_tracker_response);
+ 
+     if (auto const has_metainfo = this->has_metainfo(); is_new_torrent && has_metainfo)
+@@ -1180,6 +1203,7 @@ void tr_torrent::set_metainfo(tr_torrent_metainfo tm)
+ {
+     TR_ASSERT(!has_metainfo());
+     metainfo_ = std::move(tm);
++    has_torrent_file_ = session->mayWriteConfigDir(); // callers that may write it saved it
+     on_metainfo_updated();
+ 
+     got_metainfo_.emit(this);
+@@ -1375,20 +1399,20 @@ std::optional<tr_torrent_files::FoundFile> tr_torrent::find_file(tr_file_index_t
+ 
+ std::shared_ptr<tr::StorageDescriptor const> tr_torrent::storage_descriptor() const
+ {
+-    auto const lock = std::scoped_lock{ storage_descriptor_mutex_ };
++    auto const lock = unique_lock();
+ 
+     if (!storage_descriptor_)
+     {
+         storage_descriptor_ = std::make_shared<tr::StorageDescriptor const>(
+             tr::StorageDescriptor{ .id = id(),
+                                    .block_info = block_info(),
+-                                   .files = files(),
++                                   .files = metainfo_.shared_files(),
+                                    .fpm = fpm_,
+                                    .files_wanted = files_wanted_.wanted_files(),
+                                    .name = std::string{ std::string_view{ name() } },
+-                                   .download_dir = std::string{ download_dir().sv() },
+-                                   .incomplete_dir = std::string{ incomplete_dir().sv() },
+-                                   .current_dir = std::string{ current_dir().sv() },
++                                   .download_dir = download_dir(),
++                                   .incomplete_dir = incomplete_dir(),
++                                   .current_dir = current_dir(),
+                                    .preallocation = session->preallocationMode(),
+                                    .partial_file_naming = session->isIncompleteFileNamingEnabled() });
+     }
+@@ -1396,6 +1420,12 @@ std::shared_ptr<tr::StorageDescriptor const> tr_torrent::storage_descriptor() co
+     return storage_descriptor_;
+ }
+ 
++void tr_torrent::invalidate_storage_descriptor()
++{
++    auto const lock = unique_lock();
++    storage_descriptor_.reset();
++}
++
+ bool tr_torrent::has_any_local_data() const
+ {
+     return files().has_any_local_data(search_paths());
+@@ -1405,6 +1435,7 @@ void tr_torrentSetDownloadDir(tr_torrent* tor, char const* path)
+ {
+     tr_return_if_fail(tr_isTorrent(tor));
+ 
++    auto const lock = tor->unique_lock();
+     if (tor->download_dir_ != path)
+     {
+         tor->set_download_dir(path, true);
+@@ -1642,6 +1673,7 @@ tr_file_view tr_torrentFile(tr_torrent const* tor, tr_file_index_t file)
+ {
+     tr_return_val_if_fail(tr_isTorrent(tor), {});
+ 
++    auto const lock = tor->unique_lock();
+     auto const& subpath = tor->file_subpath(file);
+     auto const priority = tor->file_priorities_.file_priority(file);
+     auto const wanted = tor->files_wanted_.file_wanted(file);
+@@ -1661,6 +1693,7 @@ size_t tr_torrentFileCount(tr_torrent const* tor)
+ {
+     tr_return_val_if_fail(tr_isTorrent(tor), {});
+ 
++    auto const lock = tor->unique_lock();
+     return tor->file_count();
+ }
+ 
+@@ -1696,6 +1729,7 @@ tr_torrent_view tr_torrentView(tr_torrent const* tor)
+ {
+     tr_return_val_if_fail(tr_isTorrent(tor), {});
+ 
++    auto const lock = tor->unique_lock();
+     auto ret = tr_torrent_view{};
+     ret.name = tor->name().c_str();
+     ret.hash_string = tor->info_hash_string().c_str();
+@@ -1820,6 +1854,7 @@ public:
+     [[nodiscard]] tr_block_info const& block_info() const override;
+     [[nodiscard]] tr_byte_span_t file_span(uint64_t byte) const override;
+ 
++    void prepare(std::function<void(bool)> ready) override;
+     void on_verify_started() override;
+     void on_piece_hashed(tr_piece_index_t piece, std::optional<tr_sha1_digest_t> const& hash) override;
+     void on_verify_done(bool aborted) override;
+@@ -1927,48 +1962,161 @@ void tr_torrent::queue_verify(bool const new_torrent, bool const run_added_scrip
+         });
+ }
+ 
+-void tr_torrent::check_new_seed(uint64_t const token, std::vector<time_t> mtimes) const
++// Whether `hash` is the hash that `piece` should have.
++bool tr_torrent::is_piece_hash(tr_piece_index_t const piece, std::optional<tr_sha1_digest_t> const& hash) const noexcept
++{
++    auto const& hashes = metainfo_.piece_hashes();
++    TR_ASSERT(hashes);
++    return hash && hashes && *hash == (*hashes)[piece];
++}
++
++// A seed with every piece checked needs no hash until its next verify,
++// and a verify needs them all until it ends.
++void tr_torrent::maybe_drop_piece_hashes() noexcept
++{
++    if (has_torrent_file_ && has_all() && checked_pieces_.has_all() && verify_state_ == VerifyState::None)
++    {
++        metainfo_.set_piece_hashes({});
++    }
++}
++
++// Calls `then` once the piece hashes are in memory, or with false if the
++// .torrent file that has them can't be read. Maybe before this returns.
++void tr_torrent::with_piece_hashes(std::function<void(bool)> then)
+ {
+-    session->local_data.test_piece(
++    if (metainfo_.piece_hashes())
++    {
++        then(true);
++        return;
++    }
++
++    piece_hashes_waiters_.emplace_back(std::move(then));
++    if (std::size(piece_hashes_waiters_) > 1U)
++    {
++        return; // already being read
++    }
++
++    session->local_data.read_piece_hashes(
+         id(),
+-        0U,
+-        [session = session, token, mtimes = std::move(mtimes)](
+-            tr_torrent_id_t const id,
+-            tr_piece_index_t const piece,
+-            tr_error const&,
+-            auto const hash) mutable
+-        {
+-            auto* const tor = session->torrents().get(id);
+-            if (tor == nullptr || tor->is_deleting_ || tor->verify_token_ != token)
++        torrent_file(),
++        info_hash(),
++        piece_count(),
++        [session = session](tr_torrent_id_t const tor_id, tr_error const& error, auto hashes)
++        {
++            auto* const tor = session->torrents().get(tor_id);
++            if (tor == nullptr)
+             {
+                 return;
+             }
+ 
+-            auto const checked = hash && *hash == tor->piece_hash(piece);
+-            tr_logAddTraceTor(tor, fmt::format("tested piece {}, pass=={}", piece, checked));
+-            tor->mark_changed();
+-            tor->set_dirty();
+-            tor->checked_pieces_.set(piece, checked);
+-            if (!checked)
++            auto const ok = hashes != nullptr;
++            if (ok)
+             {
+-                tor->start_verifier(true, std::move(mtimes));
+-                return;
++                tor->metainfo_.set_piece_hashes(std::move(hashes));
++            }
++            else
++            {
++                tor->on_piece_hashes_unreadable(error);
++            }
++
++            for (auto const& waiter : std::exchange(tor->piece_hashes_waiters_, {}))
++            {
++                waiter(ok);
++            }
++        });
++}
++
++// A torrent that can't read its piece hashes can check no piece, so it stops.
++void tr_torrent::on_piece_hashes_unreadable(tr_error const& read_error)
++{
++    error().set_local_error(
++        fmt::format(
++            fmt::runtime(_("Couldn't read '{path}': {error} ({error_code})")),
++            fmt::arg("path", torrent_file()),
++            fmt::arg("error", read_error.message()),
++            fmt::arg("error_code", read_error.code())));
++    start_when_stable_ = false;
++    set_dirty();
++    set_is_queued(false);
++    cancel_piece_checks();
++
++    if (!is_running())
++    {
++        return;
++    }
++
++    // On a later turn: a peer reading a piece may be the caller.
++    // A verify queued meanwhile, or a stop, changes the token, and whatever
++    // comes after it meets the hashes on its own.
++    session->queue_session_thread(
++        [session = session, tor_id = id(), token = verify_token_]
++        {
++            auto const lock = session->unique_lock();
++            if (auto* const tor = session->torrents().get(tor_id);
++                tor != nullptr && tor->verify_token_ == token && tor->is_running())
++            {
++                tor->stop_now();
+             }
++        });
++}
+ 
+-            tor->set_verify_state(VerifyState::None);
+-            tor->completion_.set_has_all();
+-            tor->file_mtimes_ = std::move(mtimes);
+-            tor->recheck_completeness();
+-            tor->date_done_ = tor->date_added_; // Must be after recheck_completeness()
+-            if (tor->verify_done_callback_)
++void tr_torrent::check_new_seed(uint64_t const token, std::vector<time_t> mtimes)
++{
++    with_piece_hashes(
++        [this, token, mtimes = std::move(mtimes)](bool const ok) mutable
++        {
++            if (is_deleting_ || verify_token_ != token)
+             {
+-                tor->verify_done_callback_(tor);
++                return;
+             }
+ 
+-            if (tor->start_when_stable_)
++            if (!ok)
+             {
+-                tor->start(false, true);
++                set_verify_state(VerifyState::None);
++                return;
+             }
++
++            session->local_data.test_piece(
++                id(),
++                0U,
++                [session = session, token, mtimes = std::move(mtimes)](
++                    tr_torrent_id_t const id,
++                    tr_piece_index_t const piece,
++                    tr_error const&,
++                    auto const hash) mutable
++                {
++                    auto* const tor = session->torrents().get(id);
++                    if (tor == nullptr || tor->is_deleting_ || tor->verify_token_ != token)
++                    {
++                        return;
++                    }
++
++                    auto const checked = tor->is_piece_hash(piece, hash);
++                    tr_logAddTraceTor(tor, fmt::format("tested piece {}, pass=={}", piece, checked));
++                    tor->mark_changed();
++                    tor->set_dirty();
++                    tor->checked_pieces_.set(piece, checked);
++                    if (!checked)
++                    {
++                        tor->start_verifier(true, std::move(mtimes));
++                        return;
++                    }
++
++                    tor->set_verify_state(VerifyState::None);
++                    tor->completion_.set_has_all();
++                    tor->file_mtimes_ = std::move(mtimes);
++                    tor->recheck_completeness();
++                    tor->date_done_ = tor->date_added_; // Must be after recheck_completeness()
++                    if (tor->verify_done_callback_)
++                    {
++                        tor->verify_done_callback_(tor);
++                    }
++
++                    if (tor->start_when_stable_)
++                    {
++                        tor->start(false, true);
++                    }
++                });
+         });
+ }
+ 
+@@ -1982,10 +2130,6 @@ void tr_torrent::start_verifier(bool const has_local_data, std::vector<time_t> m
+         start_when_stable_ = false;
+     }
+ 
+-    // the verify decides every piece from what's on disk
+-    hash_tokens_.clear();
+-    blocks_awaiting_hash_.clear();
+-    cancel_piece_checks();
+     session->verifier().add(
+         std::make_unique<VerifyMediator>(this, has_local_data, std::move(mtimes)),
+         get_priority(),
+@@ -2032,7 +2176,13 @@ tr_block_info const& tr_torrent::VerifyMediator::block_info() const
+ 
+ tr_byte_span_t tr_torrent::VerifyMediator::file_span(uint64_t const byte) const
+ {
+-    return tor_->byte_span_for_file(tor_->fpm_.file_offset(byte).index);
++    return tor_->byte_span_for_file(tor_->fpm_->file_offset(byte).index);
++}
++
++// A verify compares every piece, so it reads all the hashes first.
++void tr_torrent::VerifyMediator::prepare(std::function<void(bool)> ready)
++{
++    tor_->with_piece_hashes(std::move(ready));
+ }
+ 
+ void tr_torrent::VerifyMediator::on_verify_started()
+@@ -2040,11 +2190,16 @@ void tr_torrent::VerifyMediator::on_verify_started()
+     tr_logAddDebugTor(tor_, "Verifying torrent");
+     time_started_ = tr_time();
+     tor_->set_verify_state(VerifyState::Active);
++
++    // the verify decides every piece from what's on disk
++    tor_->hash_tokens_.clear();
++    tor_->blocks_awaiting_hash_.clear();
++    tor_->cancel_piece_checks();
+ }
+ 
+ void tr_torrent::VerifyMediator::on_piece_hashed(tr_piece_index_t const piece, std::optional<tr_sha1_digest_t> const& hash)
+ {
+-    auto const has_piece = hash == tor_->piece_hash(piece);
++    auto const has_piece = tor_->is_piece_hash(piece, hash);
+     if (auto const had_piece = tor_->has_piece(piece); !has_piece || !had_piece)
+     {
+         tor_->set_has_piece(piece, has_piece);
+@@ -2073,6 +2228,7 @@ void tr_torrent::VerifyMediator::on_verify_done(bool const aborted)
+     }
+ 
+     tor_->set_verify_state(VerifyState::None);
++    tor_->maybe_drop_piece_hashes();
+ 
+     if (aborted || tor_->is_deleting_)
+     {
+@@ -2207,6 +2363,8 @@ void tr_torrent::recheck_completeness()
+             return;
+         }
+ 
++        maybe_drop_piece_hashes();
++
+         if (recent_change)
+         {
+             // https://www.bittorrent.org/beps/bep_0003.html
+@@ -2447,6 +2605,14 @@ bool tr_torrent::set_announce_list(tr_announce_list announce_list)
+ 
+     metainfo_.announce_list() = std::move(announce_list);
+ 
++    // The stored files belong to the session that holds the config dir,
++    // and a torrent without its own .torrent copy must not touch disk.
++    if (!session->mayWriteConfigDir() || (has_metainfo() && !has_torrent_file_))
++    {
++        on_announce_list_changed();
++        return true;
++    }
++
+     // save the changes
+     auto save_error = tr_error{};
+     auto filename = std::string{};
+@@ -2564,6 +2730,7 @@ uint64_t tr_torrentGetBytesLeftToAllocate(tr_torrent const* tor)
+ {
+     tr_return_val_if_fail(tr_isTorrent(tor), {});
+ 
++    auto const lock = tor->unique_lock();
+     uint64_t bytes_left = 0;
+ 
+     for (tr_file_index_t i = 0, n = tor->file_count(); i < n; ++i)
+@@ -2631,7 +2798,7 @@ void tr_torrent::on_piece_completed(tr_piece_index_t const piece)
+     // complete in order, the next one is missing, and the search ends there.
+     TR_ASSERT(has_piece(piece));
+     auto const piece_blocks = block_span_for_piece(piece);
+-    for (auto [file, file_end] = fpm_.file_span_for_piece(piece); file < file_end; ++file)
++    for (auto [file, file_end] = fpm_->file_span_for_piece(piece); file < file_end; ++file)
+     {
+         auto const file_blocks = block_span_for_file(file);
+         auto const after = tr_block_span_t{ .begin = std::max(piece_blocks.end, file_blocks.begin), .end = file_blocks.end };
+@@ -2778,7 +2945,7 @@ void tr_torrent::test_pieces(std::span<tr_piece_index_t const> const pieces)
+                 tor->hash_tokens_.erase(iter);
+ 
+                 TR_ASSERT(tor->is_piece_written(tested));
+-                if (hash && *hash == tor->piece_hash(tested))
++                if (tor->is_piece_hash(tested, hash))
+                 {
+                     tor->checked_pieces_.set(tested);
+                     tor->count_written_blocks(tor->block_span_for_piece(tested));
+@@ -2964,6 +3131,7 @@ std::string tr_torrentFindFile(tr_torrent const* tor, tr_file_index_t file_num)
+ {
+     tr_return_val_if_fail(tr_isTorrent(tor), {});
+ 
++    auto const lock = tor->unique_lock();
+     auto const found = tor->find_file(file_num);
+     return found ? found->filename() : std::string{};
+ }
+@@ -3109,10 +3277,14 @@ auto renameFindAffectedFiles(tr_torrent const* tor, std::string_view oldpath)
+     return indices;
+ }
+ 
+-void renameTorrentFileString(tr_torrent* tor, std::string_view oldpath, std::string_view newname, tr_file_index_t file_index)
++void renameTorrentFileString(
++    tr_torrent_files& files,
++    std::string_view oldpath,
++    std::string_view newname,
++    tr_file_index_t file_index)
+ {
+     auto name = std::string{};
+-    auto const subpath = std::string_view{ tor->file_subpath(file_index) };
++    auto const subpath = std::string_view{ files.path(file_index) };
+     auto const oldpath_len = std::size(oldpath);
+ 
+     if (!tr_strv_contains(oldpath, '/'))
+@@ -3147,7 +3319,7 @@ void renameTorrentFileString(tr_torrent* tor, std::string_view oldpath, std::str
+ 
+     if (subpath != name)
+     {
+-        tor->set_file_subpath(file_index, name);
++        files.set_path(file_index, name);
+     }
+ }
+ 
+@@ -3173,10 +3345,12 @@ void tr_torrent::apply_rename(std::string_view const oldpath, std::string_view c
+     auto const file_indices = renameFindAffectedFiles(this, oldpath);
+ 
+     /* update tr_info.files */
++    auto renamed = files();
+     for (auto const& file_index : file_indices)
+     {
+-        renameTorrentFileString(this, oldpath, newname, file_index);
++        renameTorrentFileString(renamed, oldpath, newname, file_index);
+     }
++    set_files(std::move(renamed));
+ 
+     /* update tr_info.name if user changed the toplevel */
+     if (std::size(file_indices) == file_count() && !tr_strv_contains(oldpath, '/'))
+@@ -3210,6 +3384,7 @@ void tr_torrent::rename_path(
+         [oldpath = std::string(oldpath), newname = std::string(newname), cb = std::move(callback), callback_user_data](
+             tr_torrent* const tor) mutable
+         {
++            auto const lock = tor->unique_lock();
+             auto const tor_id = tor->id();
+ 
+             auto check = [session = tor->session, tor_id, oldpath, newname]()
+@@ -3348,20 +3523,34 @@ void tr_torrent::check_piece_lazily(tr_piece_index_t const piece, OnPieceChecked
+     auto const token = ++next_piece_check_token_;
+     entry.token = token;
+ 
+-    session->local_data.test_piece(
+-        id(),
+-        piece,
+-        [session = this->session,
+-         token](tr_torrent_id_t const tor_id, tr_piece_index_t const tested, tr_error const&, auto const hash)
++    with_piece_hashes(
++        [this, piece, token](bool const ok)
+         {
+-            if (auto* const tor = session->torrents().get(tor_id); tor != nullptr)
++            // on_piece_hashes_unreadable() cancels the checks that were waiting
++            if (auto const iter = piece_check_waiters_.find(piece);
++                !ok || iter == std::end(piece_check_waiters_) || iter->second.token != token)
+             {
+-                tor->on_piece_checked(tested, token, hash && *hash == tor->piece_hash(tested));
++                return;
+             }
++
++            session->local_data.test_piece(
++                id(),
++                piece,
++                [session = this->session,
++                 token](tr_torrent_id_t const tor_id, tr_piece_index_t const tested, tr_error const&, auto const hash)
++                {
++                    if (auto* const tor = session->torrents().get(tor_id); tor != nullptr)
++                    {
++                        tor->on_piece_checked(tested, token, hash);
++                    }
++                });
+         });
+ }
+ 
+-void tr_torrent::on_piece_checked(tr_piece_index_t const piece, uint64_t const token, bool const ok)
++void tr_torrent::on_piece_checked(
++    tr_piece_index_t const piece,
++    uint64_t const token,
++    std::optional<tr_sha1_digest_t> const& hash)
+ {
+     auto const iter = piece_check_waiters_.find(piece);
+     if (iter == std::end(piece_check_waiters_) || iter->second.token != token)
+@@ -3371,6 +3560,8 @@ void tr_torrent::on_piece_checked(tr_piece_index_t const piece, uint64_t const t
+     auto const waiters = std::move(iter->second.waiters);
+     piece_check_waiters_.erase(iter);
+ 
++    // a check that wasn't canceled still has the hashes it waited for
++    auto const ok = is_piece_hash(piece, hash);
+     tr_logAddTraceTor(this, fmt::format("[LAZY] tested piece {}, pass=={}", piece, ok));
+ 
+     // Record nothing, and send nothing that was asked for, while:
+@@ -3388,6 +3579,7 @@ void tr_torrent::on_piece_checked(tr_piece_index_t const piece, uint64_t const t
+         {
+             error().set_local_error(fmt::format("Please Verify Local Data! Piece #{:d} is corrupt.", piece));
+         }
++        maybe_drop_piece_hashes();
+     }
+ 
+     for (auto const& waiter : waiters)
+diff --git libtransmission/torrent.h libtransmission/torrent.h
+index 6153d24..16e9019 100644
+--- libtransmission/torrent.h
++++ libtransmission/torrent.h
+@@ -15,7 +15,6 @@
+ #include <ctime>
+ #include <functional>
+ #include <memory>
+-#include <mutex>
+ #include <optional>
+ #include <span>
+ #include <string>
+@@ -74,6 +73,9 @@ class TorrentDiskIoTest_canceledLazyPieceCheckDoesNotSettleLaterWaiter_Test;
+ class TorrentDiskIoWorkersTest_cancelledVerificationRestoresDeferredPieceHashes_Test;
+ class TorrentDiskIoWorkersTest_aStopSavesItsResumeFileAfterItsWritesLand_Test;
+ class TorrentDiskIoWorkersTest_aVerifyDropsThePieceHashesDeferredBehindIt_Test;
++class TorrentDiskIoTest_aSeedChecksAPieceAgainstItsTorrentFile_Test;
++class TorrentDiskIoTest_aLazyCheckWithoutTheTorrentFileSendsNothing_Test;
++class TorrentDiskIoTest_aTrackerEditDuringAPieceCheckKeepsThePiece_Test;
+ class UploadTest;
+ 
+ } // namespace libtransmission::test
+@@ -406,12 +408,12 @@ struct tr_torrent
+ 
+     [[nodiscard]] auto piece_span_for_file(tr_file_index_t file) const
+     {
+-        return fpm_.piece_span_for_file(file);
++        return fpm_->piece_span_for_file(file);
+     }
+ 
+     [[nodiscard]] auto file_offset(tr_block_info::Location loc) const
+     {
+-        return fpm_.file_offset(loc.byte);
++        return fpm_->file_offset(loc.byte);
+     }
+ 
+     /// WANTED
+@@ -476,29 +478,29 @@ struct tr_torrent
+ 
+     /// METAINFO - FILES
+ 
+-    [[nodiscard]] TR_CONSTEXPR20 auto const& files() const noexcept
++    [[nodiscard]] auto const& files() const noexcept
+     {
+         return metainfo_.files();
+     }
+ 
+-    [[nodiscard]] TR_CONSTEXPR20 auto file_count() const noexcept
++    [[nodiscard]] auto file_count() const noexcept
+     {
+         return metainfo_.file_count();
+     }
+ 
+-    [[nodiscard]] TR_CONSTEXPR20 auto const& file_subpath(tr_file_index_t i) const
++    [[nodiscard]] auto const& file_subpath(tr_file_index_t i) const
+     {
+         return metainfo_.file_subpath(i);
+     }
+ 
+-    [[nodiscard]] TR_CONSTEXPR20 auto file_size(tr_file_index_t i) const
++    [[nodiscard]] auto file_size(tr_file_index_t i) const
+     {
+         return metainfo_.file_size(i);
+     }
+ 
+-    void set_file_subpath(tr_file_index_t i, std::string_view subpath)
++    void set_files(tr_torrent_files files)
+     {
+-        metainfo_.set_file_subpath(i, subpath);
++        metainfo_.set_files(std::move(files));
+         invalidate_storage_descriptor();
+     }
+ 
+@@ -507,14 +509,12 @@ struct tr_torrent
+ 
+     [[nodiscard]] std::optional<tr_torrent_files::FoundFile> find_file(tr_file_index_t file_index) const;
+ 
+-    // A snapshot of this torrent's on-disk layout for disk IO.
+-    // Cached until the next invalidate_storage_descriptor() call, which
+-    // tr_torrentNew() and tr_torrentSetDownloadDir() make on the caller's thread.
++    // A snapshot of this torrent's on-disk layout for disk IO, cached until
++    // something in it changes. The session lock guards the cache.
+     [[nodiscard]] std::shared_ptr<tr::StorageDescriptor const> storage_descriptor() const;
+ 
+-    // Call after changing anything that affects where this torrent's
+-    // data lives on disk: dirs, file subpaths, wanted files, or the
+-    // metainfo.
++    // Call after changing anything that affects where this torrent's data
++    // lives on disk: dirs, file subpaths, wanted files, or the metainfo.
+     //
+     // Dirs and file subpaths change inside disk-IO barriers, so no op in
+     // flight holds a stale layout, except that tr_torrentSetDownloadDir()
+@@ -522,11 +522,7 @@ struct tr_torrent
+     // files, the preallocation mode, and the partial-file suffix may
+     // change at any time. They only decide how a missing file gets
+     // created, and an op in flight at worst creates it the old way.
+-    void invalidate_storage_descriptor() noexcept
+-    {
+-        auto const lock = std::scoped_lock{ storage_descriptor_mutex_ };
+-        storage_descriptor_.reset();
+-    }
++    void invalidate_storage_descriptor();
+ 
+     [[nodiscard]] bool has_any_local_data() const;
+ 
+@@ -555,11 +551,6 @@ struct tr_torrent
+ 
+     /// METAINFO - OTHER
+ 
+-    [[nodiscard]] auto piece_hash(tr_piece_index_t i) const
+-    {
+-        return metainfo_.piece_hash(i);
+-    }
+-
+     void set_name(std::string_view name)
+     {
+         metainfo_.set_name(name);
+@@ -1104,6 +1095,10 @@ private:
+     friend class libtransmission::test::TorrentDiskIoWorkersTest_cancelledVerificationRestoresDeferredPieceHashes_Test;
+     friend class libtransmission::test::TorrentDiskIoWorkersTest_aStopSavesItsResumeFileAfterItsWritesLand_Test;
+     friend class libtransmission::test::TorrentDiskIoWorkersTest_aVerifyDropsThePieceHashesDeferredBehindIt_Test;
++    friend class libtransmission::test::TorrentDiskIoTest_aSeedChecksAPieceAgainstItsTorrentFile_Test;
++    friend class libtransmission::test::TorrentDiskIoTest_aLazyCheckWithoutTheTorrentFileSendsNothing_Test;
++    friend class libtransmission::test::TorrentDiskIoTest_aTrackerEditDuringAPieceCheckKeepsThePiece_Test;
++    friend class libtransmission::test::UploadTest;
+     friend bool tr_torrentSetMetainfoFromFile(tr_torrent* tor, tr_torrent_metainfo const* metainfo, char const* filename);
+     friend tr_file_view tr_torrentFile(tr_torrent const* tor, tr_file_index_t file);
+     friend tr_stat const* tr_torrentStat(tr_torrent* tor);
+@@ -1354,9 +1349,9 @@ private:
+     // must be called after the torrent's announce list changes.
+     void on_announce_list_changed();
+ 
+-    [[nodiscard]] TR_CONSTEXPR20 tr_byte_span_t byte_span_for_file(tr_file_index_t file) const
++    [[nodiscard]] tr_byte_span_t byte_span_for_file(tr_file_index_t file) const
+     {
+-        return fpm_.byte_span_for_file(file);
++        return fpm_->byte_span_for_file(file);
+     }
+ 
+     bool use_metainfo_from_file(tr_torrent_metainfo const* metainfo, char const* filename, tr_error* error);
+@@ -1408,7 +1403,7 @@ private:
+     // Hashes the piece as a tr::LocalData data op, and reports to
+     // `on_checked`, maybe before this returns.
+     void check_piece_lazily(tr_piece_index_t piece, OnPieceChecked on_checked);
+-    void on_piece_checked(tr_piece_index_t piece, uint64_t token, bool ok);
++    void on_piece_checked(tr_piece_index_t piece, uint64_t token, std::optional<tr_sha1_digest_t> const& hash);
+     void cancel_piece_checks();
+     void on_file_completed(tr_file_index_t file) const;
+     void on_tracker_response(tr_tracker_event const* event);
+@@ -1452,7 +1447,12 @@ private:
+     // that passes, unless the session fully verifies added torrents.
+     // With `run_added_script`, it runs once the torrent's dir is known.
+     void queue_verify(bool new_torrent, bool run_added_script = false);
+-    void check_new_seed(uint64_t token, std::vector<time_t> mtimes) const;
++    void with_piece_hashes(std::function<void(bool)> then);
++    [[nodiscard]] bool is_piece_hash(tr_piece_index_t piece, std::optional<tr_sha1_digest_t> const& hash) const noexcept;
++    void maybe_drop_piece_hashes() noexcept;
++    void on_piece_hashes_unreadable(tr_error const& read_error);
++
++    void check_new_seed(uint64_t token, std::vector<time_t> mtimes);
+     void start_verifier(bool has_local_data, std::vector<time_t> mtimes);
+ 
+     tr_stat stats_ = {};
+@@ -1487,6 +1487,10 @@ private:
+     std::unordered_map<tr_piece_index_t, PieceCheckWaiters> piece_check_waiters_;
+     uint64_t next_piece_check_token_ = 0U;
+ 
++    // What to call once the piece hashes are read from the .torrent file.
++    // See with_piece_hashes().
++    std::vector<std::function<void(bool)>> piece_hashes_waiters_;
++
+     labels_t labels_;
+ 
+     tr_torrent_metainfo metainfo_;
+@@ -1500,10 +1504,9 @@ private:
+ 
+     tr_completion completion_;
+ 
+-    tr_file_piece_map fpm_ = tr_file_piece_map{ metainfo_ };
++    std::shared_ptr<tr_file_piece_map const> fpm_ = tr_file_piece_map::empty_shared();
+ 
+     // see storage_descriptor()
+-    mutable std::mutex storage_descriptor_mutex_;
+     mutable std::shared_ptr<tr::StorageDescriptor const> storage_descriptor_;
+ 
+     // when Transmission thinks the torrent's files were last changed
+@@ -1526,8 +1529,8 @@ private:
+ 
+     mutable SimpleSmoothedSpeed eta_speed_;
+ 
+-    tr_files_wanted files_wanted_{ &fpm_ };
+-    tr_file_priorities file_priorities_{ &fpm_ };
++    tr_files_wanted files_wanted_{ fpm_.get() };
++    tr_file_priorities file_priorities_{ fpm_.get() };
+ 
+     /* If the initiator of the connection receives a handshake in which the
+      * peer_id does not match the expected peerid, then the initiator is
+@@ -1579,6 +1582,10 @@ private:
+     // Saved in the resume file, so a restart can finish what a kill interrupts.
+     bool completion_move_pending_ = false;
+ 
++    // Whether torrent_file() holds metainfo_ in a config dir this session owns,
++    // so the piece hashes can be read from it.
++    bool has_torrent_file_ = false;
++
+     std::atomic<bool> is_deleting_ = false;
+     bool removal_queued_ = false;
+     bool pending_stop_close_ = false;
+diff --git libtransmission/verify.cc libtransmission/verify.cc
+index 2dbb816..a728951 100644
+--- libtransmission/verify.cc
++++ libtransmission/verify.cc
+@@ -111,7 +111,7 @@ void tr_verifier::step()
+         start_next();
+     }
+ 
+-    // nothing can go, or a span is in flight
++    // nothing can go, the verify is preparing, or a span is in flight
+     if (!active_ || !active_->sha)
+     {
+         return;
+@@ -165,10 +165,38 @@ void tr_verifier::activate(std::set<Node>::const_iterator const& iter)
+ {
+     auto& active = active_.emplace(std::move(todo_.extract(iter).value()));
+     ++active_token_;
+-    if (!active.sha)
++    if (active.sha)
+     {
+-        active.sha = std::make_unique<tr_sha1>();
+-        active.mediator->on_verify_started();
++        return; // under way
++    }
++
++    // The verify may start, fail, or be removed before prepare() returns.
++    in_step_ = true;
++    active.mediator->prepare([this, token = active_token_](bool const ok) { on_prepared(token, ok); });
++    in_step_ = false;
++}
++
++void tr_verifier::on_prepared(uint64_t const token, bool const ok)
++{
++    // a verify that remove() ended
++    if (!active_ || token != active_token_)
++    {
++        return;
++    }
++
++    if (!ok)
++    {
++        finish(true);
++        return;
++    }
++
++    active_->sha = std::make_unique<tr_sha1>();
++    active_->mediator->on_verify_started();
++
++    // step() goes on by itself if prepare() answered at once.
++    if (!in_step_)
++    {
++        step();
+     }
+ }
+ 
+diff --git libtransmission/verify.h libtransmission/verify.h
+index ed58a87..97a0820 100644
+--- libtransmission/verify.h
++++ libtransmission/verify.h
+@@ -11,6 +11,7 @@
+ 
+ #include <chrono>
+ #include <cstdint> // uint64_t
++#include <functional>
+ #include <memory>
+ #include <mutex>
+ #include <optional>
+@@ -48,6 +49,9 @@ class TimerMaker;
+  * A span inside one file that finds the file missing ends the reading of
+  * that file: each of its pieces is missing, and is reported unread.
+  *
++ * A verify starts once its torrent has prepared for it, so a torrent
++ * waiting in line holds nothing for its verify.
++ *
+  * Between spans, the first verify in line whose torrent has no move or
+  * rename pending hashes the next one. Verifies under way come first, so a
+  * verify that waited out a move or rename picks up where it left off, and
+@@ -70,6 +74,9 @@ public:
+         // The bytes of the file that holds byte `byte` of the torrent
+         [[nodiscard]] virtual tr_byte_span_t file_span(uint64_t byte) const = 0;
+ 
++        // Called when the verify comes up. Call `ready(true)` to start it,
++        // or `ready(false)` to abort it without starting.
++        virtual void prepare(std::function<void(bool)> ready) = 0;
+         virtual void on_verify_started() = 0;
+         // `hash` is empty if the piece couldn't be read
+         virtual void on_piece_hashed(tr_piece_index_t piece, std::optional<tr_sha1_digest_t> const& hash) = 0;
+@@ -123,6 +130,7 @@ private:
+     void step();
+     [[nodiscard]] std::set<Node>::const_iterator find_runnable(Node const* limit = nullptr) const;
+     void activate(std::set<Node>::const_iterator const& iter);
++    void on_prepared(uint64_t token, bool ok);
+     [[nodiscard]] tr_byte_span_t next_span(Node const& node) const;
+     void start_next();
+     void report_missing(Node& active);
+@@ -149,7 +157,8 @@ private:
+     // counts only if this hasn't changed since the span went out.
+     uint64_t active_token_ = 0U;
+ 
+-    // True while step() waits for the backend, which may answer before it returns.
++    // True while step() waits for an answer that may come before the call
++    // returns: from the backend, or from a verify's prepare().
+     bool in_step_ = false;
+ 
+     std::chrono::milliseconds sleep_per_seconds_during_verify_ = {};

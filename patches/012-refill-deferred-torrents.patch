@@ -1,0 +1,198 @@
+diff --git libtransmission/peer-mgr.cc libtransmission/peer-mgr.cc
+index bd3cd34..596af92 100644
+--- libtransmission/peer-mgr.cc
++++ libtransmission/peer-mgr.cc
+@@ -14,6 +14,7 @@
+ #include <iterator> // std::back_inserter
+ #include <memory>
+ #include <optional>
++#include <span>
+ #include <tuple> // std::tie
+ #include <type_traits>
+ #include <unordered_map>
+@@ -1355,7 +1356,26 @@ std::vector<tr_block_span_t> tr_peerMgrGetNextRequests(tr_torrent* torrent, tr_p
+     {
+         if (*spare == 0U)
+         {
+-            torrent->session->defer_requests();
++            torrent->session->defer_requests(torrent->id());
++        }
++
++        // A peer cut short by the spare count that takes the last of it waits for writes like a peer
++        // turned away. One the wishlist serves short leaves blocks spare, and deferring it would
++        // refill its torrent on every finished write for nothing.
++        auto const& wishlist = torrent->swarm->wishlist;
++        if (wishlist && *spare != 0U && *spare < numwant)
++        {
++            auto spans = wishlist->next(*spare, [peer](tr_piece_index_t p) { return peer->has_piece(p); });
++            auto n_blocks = size_t{};
++            for (auto const& span : spans)
++            {
++                n_blocks += span.end - span.begin;
++            }
++            if (n_blocks == *spare)
++            {
++                torrent->session->defer_requests(torrent->id());
++            }
++            return spans;
+         }
+ 
+         numwant = std::min(numwant, *spare);
+@@ -2578,12 +2598,31 @@ namespace bandwidth_helpers
+ {
+ // Shuffled, so no peer is always first to claim the bandwidth or the
+ // disk write budget.
+-[[nodiscard]] auto shuffled_peers(tr_peerMgr const* const mgr, bool const downloading_only)
++[[nodiscard]] auto shuffled_peers(tr_peerMgr const* const mgr)
+ {
+     auto peers = small::vector<tr_peerMsgs*, TrDefaultPeerLimitGlobal>{};
+     for (auto* const tor : mgr->torrents_)
+     {
+-        if (downloading_only && tor->is_done())
++        std::transform(
++            std::begin(tor->swarm->peers),
++            std::end(tor->swarm->peers),
++            std::back_inserter(peers),
++            [](auto const& p) { return p.get(); });
++    }
++
++    thread_local auto urbg = tr_urbg<size_t>{};
++    std::shuffle(std::begin(peers), std::end(peers), urbg);
++    return peers;
++}
++
++[[nodiscard]] auto shuffled_peers(tr_peerMgr const* const mgr, std::span<tr_torrent_id_t const> const torrents)
++{
++    auto peers = small::vector<tr_peerMsgs*, TrDefaultPeerLimitGlobal>{};
++    for (auto const id : torrents)
++    {
++        // A removed torrent has no peers, and a finished torrent's can never request.
++        auto const* const tor = mgr->torrents_.get(id);
++        if (tor == nullptr || tor->is_done())
+         {
+             continue;
+         }
+@@ -2602,13 +2641,13 @@ namespace bandwidth_helpers
+ } // namespace bandwidth_helpers
+ } // namespace
+ 
+-void tr_peerMgrRefillRequests(tr_peerMgr* const manager)
++void tr_peerMgrRefillRequests(tr_peerMgr* const manager, std::span<tr_torrent_id_t const> const torrents)
+ {
+     using namespace bandwidth_helpers;
+ 
+     // A finished torrent's peers can never request, and clients wait on
+     // the session lock during this pass.
+-    for (auto* const peer : shuffled_peers(manager, true))
++    for (auto* const peer : shuffled_peers(manager, torrents))
+     {
+         peer->request_more_blocks();
+     }
+@@ -2625,7 +2664,7 @@ void tr_peerMgr::bandwidth_pulse()
+ 
+     auto const lock = unique_lock();
+ 
+-    for (auto* const peer : shuffled_peers(this, false))
++    for (auto* const peer : shuffled_peers(this))
+     {
+         peer->pulse();
+     }
+diff --git libtransmission/peer-mgr.h libtransmission/peer-mgr.h
+index 7a736d6..473e509 100644
+--- libtransmission/peer-mgr.h
++++ libtransmission/peer-mgr.h
+@@ -14,6 +14,7 @@
+ #include <ctime>
+ #include <limits>
+ #include <optional>
++#include <span>
+ #include <string>
+ #include <vector>
+ 
+@@ -691,8 +692,7 @@ void tr_peerMgrFree(tr_peerMgr* manager);
+ 
+ [[nodiscard]] std::vector<tr_block_span_t> tr_peerMgrGetNextRequests(tr_torrent* torrent, tr_peer const* peer, size_t numwant);
+ 
+-// Give every downloading peer a chance to request more blocks.
+-void tr_peerMgrRefillRequests(tr_peerMgr* manager);
++void tr_peerMgrRefillRequests(tr_peerMgr* manager, std::span<tr_torrent_id_t const> torrents);
+ 
+ namespace tr::detail
+ {
+diff --git libtransmission/session.cc libtransmission/session.cc
+index e4a9a22..deb3d16 100644
+--- libtransmission/session.cc
++++ libtransmission/session.cc
+@@ -2368,18 +2368,27 @@ void tr_session::update_active_request_count(size_t const previous, size_t const
+     active_request_count_ = active_request_count_ - previous + current;
+ }
+ 
++void tr_session::defer_requests(tr_torrent_id_t const id)
++{
++    auto& ids = deferred_request_torrents_;
++    if (auto const iter = std::ranges::lower_bound(ids, id); iter == std::end(ids) || *iter != id)
++    {
++        ids.insert(iter, id);
++    }
++}
++
+ void tr_session::resume_deferred_requests()
+ {
+-    if (!requests_deferred_ || isClosing())
++    if (std::empty(deferred_request_torrents_) || isClosing())
+     {
+         return;
+     }
+ 
+-    // While writes are queued, wait for an eighth of the budget. A disk
+-    // that keeps the budget full would otherwise get a pass over every
+-    // peer per finished write, and the queued writes keep it busy
+-    // meanwhile. Once the queue is empty, no later write will free more.
+-    // With nothing spare, a pass could send no requests.
++    // While writes are queued, wait for the refill threshold. A disk that
++    // keeps the budget full would otherwise get a pass over the waiting
++    // torrents' peers per finished write, and the queued writes keep it
++    // busy meanwhile. Once the queue is empty, no later write will free
++    // more. With nothing spare, a pass could send no requests.
+     auto const spare = spare_request_blocks();
+     auto const enough = effective_write_budget_bytes() / TrBlockSize / 8U;
+     if (!spare || *spare == 0U || (*spare < enough && local_data.enqueued_write_bytes() != 0U))
+@@ -2387,8 +2396,9 @@ void tr_session::resume_deferred_requests()
+         return;
+     }
+ 
+-    requests_deferred_ = false;
+-    tr_peerMgrRefillRequests(peer_mgr_.get());
++    // Requesters that this refill turns away defer their torrents again.
++    auto const torrents = std::exchange(deferred_request_torrents_, {});
++    tr_peerMgrRefillRequests(peer_mgr_.get(), torrents);
+ }
+ 
+ std::optional<size_t> tr_session::spare_request_blocks() const noexcept
+diff --git libtransmission/session.h libtransmission/session.h
+index b9d3b98..d9fbe84 100644
+--- libtransmission/session.h
++++ libtransmission/session.h
+@@ -860,10 +860,7 @@ public:
+     // A request refill found the disk write budget spent. Refill again
+     // when finished disk writes free enough of it. Budget freed any other
+     // way, such as by a disconnect, waits for the next peer manager pulse.
+-    void defer_requests() noexcept
+-    {
+-        requests_deferred_ = true;
+-    }
++    void defer_requests(tr_torrent_id_t id);
+ 
+     void update_active_request_count(size_t previous, size_t current) noexcept;
+ 
+@@ -1463,7 +1460,9 @@ private:
+ 
+     // Request accounting against the disk write budget. Session thread only.
+     size_t active_request_count_ = 0U;
+-    bool requests_deferred_ = false;
++    // The torrents whose requesters wait for a refill, sorted. A refill
++    // visits only these, so it costs the same however many torrents seed.
++    std::vector<tr_torrent_id_t> deferred_request_torrents_;
+ 
+     /// fields that aren't trivial,
+     /// but are self-contained / don't hold references to others

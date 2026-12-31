@@ -1,0 +1,64 @@
+diff --git libtransmission/web.cc libtransmission/web.cc
+index 5769a9a..3b9c0bc 100644
+--- libtransmission/web.cc
++++ libtransmission/web.cc
+@@ -98,6 +98,21 @@ struct EasyDeleter
+ 
+ using easy_unique_ptr = std::unique_ptr<CURL, EasyDeleter>;
+ 
++// Whether libcurl was built with both a default CURLOPT_CAINFO and a default CURLOPT_CAPATH
++[[nodiscard]] bool has_default_ca_file_and_path() noexcept
++{
++#if LIBCURL_VERSION_NUM >= 0x075400 /* 7.84.0 */
++    // CURLINFO_CAINFO and CURLINFO_CAPATH report the build's defaults, whatever the handle's options
++    auto const easy = easy_unique_ptr{ curl_easy_init() };
++    char* file = nullptr;
++    char* path = nullptr;
++    return easy != nullptr && curl_easy_getinfo(easy.get(), CURLINFO_CAINFO, &file) == CURLE_OK && file != nullptr &&
++        curl_easy_getinfo(easy.get(), CURLINFO_CAPATH, &path) == CURLE_OK && path != nullptr;
++#else
++    return false;
++#endif
++}
++
+ } // namespace curl_helpers
+ 
+ #ifdef _WIN32
+@@ -457,6 +472,7 @@ public:
+     bool const curl_ssl_verify = !tr_env_key_exists("TR_CURL_SSL_NO_VERIFY");
+     bool const curl_proxy_ssl_verify = !tr_env_key_exists("TR_CURL_PROXY_SSL_NO_VERIFY");
+     bool const curl_avoid_http2 = check_curl_gh10936() || check_curl_gh6312(); // both related to curl http2 bugs
++    bool const curl_has_default_ca_file_and_path = curl_helpers::has_default_ca_file_and_path();
+ 
+     Mediator& mediator;
+ 
+@@ -607,6 +623,14 @@ public:
+         }
+         else
+         {
++            // libcurl skips its CA cache when a CA path is set (GnuTLS and wolfSSL, or OpenSSL in libcurl before 8.23),
++            // so every new connection would reload the CA file. Trust the built-in CA file alone:
++            // Debian and Ubuntu default to both, and update-ca-certificates writes the same CAs to each.
++            if (curl_has_default_ca_file_and_path)
++            {
++                (void)curl_easy_setopt(e, CURLOPT_CAPATH, nullptr);
++            }
++
+ #ifdef _WIN32
+             (void)curl_easy_setopt(e, CURLOPT_SSL_CTX_FUNCTION, ssl_context_func);
+ #endif
+@@ -625,6 +649,14 @@ public:
+             (void)curl_easy_setopt(e, CURLOPT_PROXY_CAINFO, curl_ca_bundle.c_str());
+ #endif
+         }
++        else
++        {
++            // HTTPS proxies trust the same CAs as servers above
++            if (curl_has_default_ca_file_and_path)
++            {
++                (void)curl_easy_setopt(e, CURLOPT_PROXY_CAPATH, nullptr);
++            }
++        }
+ 
+         if (auto const& ua = user_agent; !std::empty(ua))
+         {

@@ -41,6 +41,17 @@ RUN \
  patch -N -p0 < ../patches/006-faster-encrypted-handshake.patch && \
  patch -N -p0 < ../patches/007-skip-needless-work.patch && \
  patch -N -p0 < ../patches/008-threaded-disk-io.patch && \
+ patch -N -p0 < ../patches/009-cache-ca-store.patch && \
+ patch -N -p0 < ../patches/010-faster-arc4.patch && \
+ patch -N -p0 < ../patches/011-cap-peer-output-buffer.patch && \
+ patch -N -p0 < ../patches/012-refill-deferred-torrents.patch && \
+ patch -N -p0 < ../patches/013-piece-completion-cost.patch && \
+ patch -N -p0 < ../patches/014-compact-request-timeouts.patch && \
+ patch -N -p0 < ../patches/015-read-after-partial-block.patch && \
+ patch -N -p0 < ../patches/016-peer-dial-timeout.patch && \
+ patch -N -p0 < ../patches/017-piece-hashes-on-demand.patch && \
+ patch -N -p0 < ../patches/018-lazy-curl-handles.patch && \
+ patch -N -p0 < ../patches/019-redial-interval-wrap.patch && \
  echo "**** compile checks ****" && \
  cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_GTK=OFF -DENABLE_QT=OFF -DENABLE_TESTS=OFF -DENABLE_NLS=OFF -DINSTALL_DOC=OFF && \
  echo "**** compile start ****" && \

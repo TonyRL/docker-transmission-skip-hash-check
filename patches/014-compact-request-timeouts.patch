@@ -1,0 +1,70 @@
+diff --git libtransmission/peer-msgs.cc libtransmission/peer-msgs.cc
+index 5afa0f0..0b87c61 100644
+--- libtransmission/peer-msgs.cc
++++ libtransmission/peer-msgs.cc
+@@ -11,6 +11,7 @@
+ #include <cstdint> // uint8_t, uint32_t, int64_t
+ #include <ctime>
+ #include <deque>
++#include <functional> // std::greater
+ #include <iterator>
+ #include <list>
+ #include <memory> // std::unique_ptr
+@@ -2084,36 +2085,32 @@ void tr_peerMsgsImpl::maybe_send_block_requests()
+ 
+ void tr_peerMsgsImpl::check_request_timeout(time_t const now)
+ {
+-    std::sort(std::begin(request_timeouts_), std::end(request_timeouts_));
++    // Sort newest first so that unique() keeps each block's latest request.
++    std::ranges::sort(request_timeouts_, std::greater{});
++    auto const [first, last] = std::ranges::unique(request_timeouts_, {}, &std::pair<tr_block_index_t, time_t>::first);
++    request_timeouts_.erase(first, last);
+ 
+-    for (auto it = std::begin(request_timeouts_); it != std::end(request_timeouts_);)
+-    {
+-        auto const [block, timeout] = *it;
+-
+-        if (auto const next = std::next(it); next != std::end(request_timeouts_) && block == next->first)
++    std::erase_if(
++        request_timeouts_,
++        [this, now](auto const& entry)
+         {
+-            // A new request superseded this request, discard
+-            it = request_timeouts_.erase(it);
+-            continue;
+-        }
++            auto const [block, timeout] = entry;
+ 
+-        if (!active_requests().test(block))
+-        {
+-            // request no longer active, discard
+-            it = request_timeouts_.erase(it);
+-            continue;
+-        }
++            if (!active_requests().test(block))
++            {
++                // request no longer active, discard
++                return true;
++            }
+ 
+-        if (now >= timeout)
+-        {
+-            // request timed out, discard
+-            cancel_block_request(block);
+-            it = request_timeouts_.erase(it);
+-            continue;
+-        }
++            if (now >= timeout)
++            {
++                // request timed out, discard
++                cancel_block_request(block);
++                return true;
++            }
+ 
+-        ++it;
+-    }
++            return false;
++        });
+ }
+ 
+ [[nodiscard]] size_t tr_peerMsgsImpl::fill_output_buffer_impl(time_t now_sec, uint64_t now_msec)

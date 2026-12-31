@@ -1,0 +1,79 @@
+diff --git libtransmission/peer-io.cc libtransmission/peer-io.cc
+index 99eb028..bf1e0e2 100644
+--- libtransmission/peer-io.cc
++++ libtransmission/peer-io.cc
+@@ -3,6 +3,7 @@
+ // or any future license endorsed by Mnemosyne LLC.
+ // License text can be found in the licenses/ folder.
+ 
++#include <algorithm> // std::clamp, std::min
+ #include <cerrno>
+ #include <cstdint>
+ #include <functional>
+@@ -26,6 +27,7 @@
+ #include "libtransmission/bandwidth.h"
+ #include "libtransmission/block-info.h" // tr_block_info
+ #include "libtransmission/error.h"
++#include "libtransmission/local-data.h"
+ #include "libtransmission/log.h"
+ #include "libtransmission/net.h"
+ #include "libtransmission/peer-io.h"
+@@ -59,16 +61,24 @@ namespace
+ size_t get_desired_output_buffer_size(tr_peerIo const* io, uint64_t now)
+ {
+     // this is all kind of arbitrary, but what seems to work well is
+-    // being large enough to hold the next 20 seconds' worth of input,
+-    // or a few blocks, whichever is bigger. OK to tweak this as needed.
++    // being large enough to hold the next 15 seconds' worth of output,
++    // within the bounds below. OK to tweak this as needed.
+     static auto constexpr PeriodSecs = uint64_t{ 15U };
+ 
+     // the 3 is an arbitrary number of blocks;
+     // the .5 is to leave room for protocol messages
+     static auto constexpr Floor = static_cast<uint64_t>(tr_block_info::BlockSize * 3.5);
+ 
++    // A fast peer keeps thousands of requests queued, and the disk can
++    // answer them faster than the socket takes the answers. Past this
++    // size they wait as requests, a few bytes each, not as blocks.
++    // A peer's block reads in flight count against its buffer's free
++    // space, so a smaller cap would cut tr::LocalData's read-ahead.
++    static auto constexpr Ceil = uint64_t{ 2U * 1024U * 1024U };
++    static_assert(Ceil >= tr::LocalData::read_ahead_bytes());
++
+     auto const current_speed = io->get_piece_speed(now, TR_UP);
+-    return std::max(Floor, current_speed.base_quantity() * PeriodSecs);
++    return std::clamp(current_speed.base_quantity() * PeriodSecs, Floor, Ceil);
+ }
+ } // namespace
+ 
+diff --git libtransmission/peer-msgs.cc libtransmission/peer-msgs.cc
+index 824692d..5afa0f0 100644
+--- libtransmission/peer-msgs.cc
++++ libtransmission/peer-msgs.cc
+@@ -677,9 +677,10 @@ private:
+         filling_ = was_filling;
+     }
+ 
+-    // A read that finished on its own, outside a fill pass, made room for
+-    // the next one. Reads finish in batches, so refill once, after the
+-    // batch is delivered.
++    // Refills once, after the session thread's current event.
++    // Reads finish in batches, and one refill serves the batch.
++    // The socket takes piece data inside tr_bandwidth::phase_one(), whose
++    // loop a refill made there would keep going while the disk keeps up.
+     void refill_soon()
+     {
+         if (filling_ || std::exchange(refill_queued_, true))
+@@ -1929,6 +1930,12 @@ void tr_peerMsgsImpl::did_write(tr_peerIo* /*io*/, size_t bytes_written, bool wa
+         msgs->peer_info->set_latest_piece_data_time(tr_time());
+         msgs->publish(tr_peer_event::SentPieceData(bytes_written));
+         msgs->bytes_sent_to_peer.add(tr_time(), bytes_written);
++
++        // the socket made room for more of the peer's requests
++        if (!std::empty(msgs->peer_requested_))
++        {
++            msgs->refill_soon();
++        }
+     }
+ }
+ 

@@ -15,10 +15,25 @@ A Ubuntu based container images for [Transmission](https://www.transmissionbt.co
 * Lift 1024 open files limit (backport [transmission/transmission#893](https://github.com/transmission/transmission/pull/893)) (`v2.94`, `v3` only)
 * Skew Scrape/Announce intervals (backport [transmission/transmission#936](https://github.com/transmission/transmission/pull/936))
 * Faster startup checking. (`v4` only).
-* Skip redundant syscalls (backport [retransmission/retransmission#648](https://github.com/retransmission/retransmission/pull/648)) (`v4` only)
-* Faster encrypted peer handshakes (backport [retransmission/retransmission#681](https://github.com/retransmission/retransmission/pull/681)) (`v4` only)
-* Skip needless work when loading torrents (backport [retransmission/retransmission#964](https://github.com/retransmission/retransmission/pull/964)) (`v4` only)
-* Threaded disk IO (backport [retransmission/retransmission#200](https://github.com/retransmission/retransmission/issues/200)) (`v4` only)
+* <details><summary>Performance backports from <a href="https://github.com/retransmission/retransmission">retransmission/retransmission</a> (<code>v4</code> only)</summary>
+
+  * Skip redundant syscalls (backport [retransmission/retransmission#648](https://github.com/retransmission/retransmission/pull/648)) (`v4` only)
+  * Faster encrypted peer handshakes (backport [retransmission/retransmission#681](https://github.com/retransmission/retransmission/pull/681)) (`v4` only)
+  * Skip needless work when loading torrents (backport [retransmission/retransmission#964](https://github.com/retransmission/retransmission/pull/964)) (`v4` only)
+  * Threaded disk IO (backport [retransmission/retransmission#200](https://github.com/retransmission/retransmission/issues/200)) (`v4` only)
+  * Cache the CA store for HTTPS trackers (backport [retransmission/retransmission#962](https://github.com/retransmission/retransmission/pull/962)) (`v4` only)
+  * Faster encrypted transfers (backport [retransmission/retransmission#109](https://github.com/retransmission/retransmission/pull/109), [retransmission/retransmission#672](https://github.com/retransmission/retransmission/pull/672) and [retransmission/retransmission#678](https://github.com/retransmission/retransmission/pull/678)) (`v4` only)
+  * Cap the output buffer of each peer (backport [retransmission/retransmission#801](https://github.com/retransmission/retransmission/pull/801)) (`v4` only)
+  * Refill requests only for torrents that wait (backport [retransmission/retransmission#998](https://github.com/retransmission/retransmission/pull/998)) (`v4` only)
+  * Faster piece completion in large torrents (backport [retransmission/retransmission#941](https://github.com/retransmission/retransmission/pull/941)) (`v4` only)
+  * Faster cleanup of request timeouts (backport [retransmission/retransmission#677](https://github.com/retransmission/retransmission/pull/677)) (`v4` only)
+  * Fix stalled reads after a partly received block (backport [retransmission/retransmission#1057](https://github.com/retransmission/retransmission/pull/1057)) (`v4` only)
+  * Give up on unanswered peer dials after 10 seconds (backport [retransmission/retransmission#1003](https://github.com/retransmission/retransmission/pull/1003)) (`v4` only)
+  * Load the piece hashes of seeds on demand (backport [retransmission/retransmission#972](https://github.com/retransmission/retransmission/pull/972)) (`v4` only)
+  * Create curl handles only when fetches can start (backport [retransmission/retransmission#999](https://github.com/retransmission/retransmission/pull/999)) (`v4` only)
+  * Fix the redial interval of long-dead peers (backport [retransmission/retransmission#966](https://github.com/retransmission/retransmission/pull/966)) (`v4` only)
+
+  </details>
 * OpenSSL 3 legacy provider support (`v2.94`, `v3` only)
 * Respect NAT-PMP private/public port and lifetime (backport [transmission/transmission#1602](https://github.com/transmission/transmission/pull/1602) and [transmission/transmission#2482](https://github.com/transmission/transmission/pull/2482)) (`v2.94`, `v3` only)
 * Fetch metadata of stopped magnets (backport [transmission/transmission#1080](https://github.com/transmission/transmission/pull/1080)) (`v2.94`, `v3` only)

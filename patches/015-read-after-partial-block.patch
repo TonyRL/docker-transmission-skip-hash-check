@@ -1,0 +1,13 @@
+diff --git libtransmission/peer-msgs.cc libtransmission/peer-msgs.cc
+index 0b87c61..a5fd263 100644
+--- libtransmission/peer-msgs.cc
++++ libtransmission/peer-msgs.cc
+@@ -1872,7 +1872,7 @@ ReadResult tr_peerMsgsImpl::read_piece_data(MessageReader& payload)
+ 
+     if (!incoming_block.has_all())
+     {
+-        return { ReadState::Later, len }; // we don't have the full block yet
++        return { ReadState::Now, len }; // we don't have the full block yet
+     }
+ 
+     auto block_buf = std::move(incoming_block.buf);
